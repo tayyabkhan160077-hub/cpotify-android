@@ -2,7 +2,6 @@ name: CPOTIFY Android APK Build
 
 on:
   workflow_dispatch:
-
   push:
     branches:
       - main
@@ -13,13 +12,10 @@ permissions:
 jobs:
   build:
     name: Build CPOTIFY APK
-
     runs-on: ubuntu-24.04
-
     timeout-minutes: 30
 
     steps:
-
       - name: Checkout source code
         uses: actions/checkout@v4
 
@@ -32,46 +28,30 @@ jobs:
       - name: Configure Android SDK
         shell: bash
         run: |
-          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDK_ROOT="$RUNNER_TEMP/android-sdk"
 
-          echo "Android SDK: $SDK_ROOT"
+          mkdir -p "$SDK_ROOT/cmdline-tools"
 
-          SDK_MANAGER=$(find "$SDK_ROOT/cmdline-tools" \
-            -type f -name sdkmanager 2>/dev/null \
-            | sort -V | tail -n 1 || true)
+          curl --fail --location --retry 3 \
+            https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip \
+            -o "$RUNNER_TEMP/android-tools.zip"
 
-          if [ -z "$SDK_MANAGER" ]; then
-            echo "Installing Android command-line tools"
+          unzip -q "$RUNNER_TEMP/android-tools.zip" \
+            -d "$RUNNER_TEMP/android-tools"
 
-            mkdir -p "$RUNNER_TEMP/android-tools"
+          mv "$RUNNER_TEMP/android-tools/cmdline-tools" \
+            "$SDK_ROOT/cmdline-tools/latest"
 
-            curl --fail --location --retry 3 \
-              https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip \
-              -o "$RUNNER_TEMP/android-tools.zip"
+          SDK_MANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
 
-            unzip -q "$RUNNER_TEMP/android-tools.zip" \
-              -d "$RUNNER_TEMP/android-tools"
-
-            mkdir -p "$SDK_ROOT/cmdline-tools"
-
-            mv "$RUNNER_TEMP/android-tools/cmdline-tools" \
-              "$SDK_ROOT/cmdline-tools/cpotify"
-
-            SDK_MANAGER="$SDK_ROOT/cmdline-tools/cpotify/bin/sdkmanager"
-          fi
-
-          if [ ! -x "$SDK_MANAGER" ]; then
-  sudo chmod +x "$SDK_MANAGER"
-fi
-
-          echo "SDK Manager: $SDK_MANAGER"
-
-          echo "$(dirname "$SDK_MANAGER")" >> "$GITHUB_PATH"
-          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          chmod +x "$SDK_MANAGER"
 
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "SDK_MANAGER=$SDK_MANAGER" >> "$GITHUB_ENV"
+
+          echo "$SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
 
           "$SDK_MANAGER" --version
 
@@ -79,17 +59,18 @@ fi
         shell: bash
         run: |
           set +o pipefail
-          yes | "$SDK_MANAGER" \
-            --sdk_root="$ANDROID_HOME" \
-            --licenses
+          yes | "$SDK_MANAGER" --sdk_root="$ANDROID_HOME" --licenses
 
       - name: Install Android SDK packages
+        shell: bash
         run: |
           "$SDK_MANAGER" \
             --sdk_root="$ANDROID_HOME" \
             "platforms;android-35" \
             "build-tools;35.0.0" \
             "platform-tools"
+
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
 
       - name: Setup Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
@@ -101,15 +82,12 @@ fi
 
       - name: Build Android APK
         run: |
-          gradle :app:assembleDebug \
-            --no-daemon \
-            --stacktrace
+          gradle :app:assembleDebug --no-daemon --stacktrace
 
       - name: Prepare CPOTIFY APK
         run: |
           mkdir -p output
-          cp app/build/outputs/apk/debug/app-debug.apk \
-             output/CPOTIFY.apk
+          cp app/build/outputs/apk/debug/app-debug.apk output/CPOTIFY.apk
           ls -lh output/
 
       - name: Upload CPOTIFY APK
