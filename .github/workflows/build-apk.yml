@@ -14,7 +14,7 @@ jobs:
   build:
     name: Build CPOTIFY APK
 
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     timeout-minutes: 30
 
@@ -29,22 +29,65 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Verify Android SDK
+      - name: Configure Android SDK
+        shell: bash
         run: |
-          echo "Android SDK: $ANDROID_HOME"
-          command -v sdkmanager
-          sdkmanager --version
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+
+          echo "Android SDK: $SDK_ROOT"
+
+          SDK_MANAGER=$(find "$SDK_ROOT/cmdline-tools" \
+            -type f -name sdkmanager 2>/dev/null \
+            | sort -V | tail -n 1 || true)
+
+          if [ -z "$SDK_MANAGER" ]; then
+            echo "Installing Android command-line tools"
+
+            mkdir -p "$RUNNER_TEMP/android-tools"
+
+            curl --fail --location --retry 3 \
+              https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip \
+              -o "$RUNNER_TEMP/android-tools.zip"
+
+            unzip -q "$RUNNER_TEMP/android-tools.zip" \
+              -d "$RUNNER_TEMP/android-tools"
+
+            mkdir -p "$SDK_ROOT/cmdline-tools"
+
+            mv "$RUNNER_TEMP/android-tools/cmdline-tools" \
+              "$SDK_ROOT/cmdline-tools/cpotify"
+
+            SDK_MANAGER="$SDK_ROOT/cmdline-tools/cpotify/bin/sdkmanager"
+          fi
+
+          chmod +x "$SDK_MANAGER"
+
+          echo "SDK Manager: $SDK_MANAGER"
+
+          echo "$(dirname "$SDK_MANAGER")" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "SDK_MANAGER=$SDK_MANAGER" >> "$GITHUB_ENV"
+
+          "$SDK_MANAGER" --version
 
       - name: Accept Android SDK licenses
+        shell: bash
         run: |
           set +o pipefail
-          yes | sdkmanager --licenses
+          yes | "$SDK_MANAGER" \
+            --sdk_root="$ANDROID_HOME" \
+            --licenses
 
       - name: Install Android SDK packages
         run: |
-          sdkmanager "platforms;android-35" \
-                     "build-tools;35.0.0" \
-                     "platform-tools"
+          "$SDK_MANAGER" \
+            --sdk_root="$ANDROID_HOME" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "platform-tools"
 
       - name: Setup Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
