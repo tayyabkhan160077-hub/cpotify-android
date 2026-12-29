@@ -60,7 +60,9 @@ jobs:
             SDK_MANAGER="$SDK_ROOT/cmdline-tools/cpotify/bin/sdkmanager"
           fi
 
-          chmod +x "$SDK_MANAGER"
+          if [ ! -x "$SDK_MANAGER" ]; then
+  sudo chmod +x "$SDK_MANAGER"
+fi
 
           echo "SDK Manager: $SDK_MANAGER"
 
