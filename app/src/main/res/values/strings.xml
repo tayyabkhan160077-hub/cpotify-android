@@ -2,68 +2,50 @@
 
 <resources>
 
-    <!-- Main application theme -->
+    <string name="app_name">CPOTIFY</string>
 
-    <style
-        name="Theme.CPOTIFY"
-        parent="Theme.AppCompat.DayNight.NoActionBar">
+    <string name="website_url">https://cpotify.cu.ma/</string>
 
-        <item name="colorPrimary">#121212</item>
+    <string name="no_internet">No internet connection</string>
 
-        <item name="colorPrimaryDark">#121212</item>
+    <string name="offline_description">
+        Check your internet connection and try again.
+    </string>
 
-        <item name="colorAccent">#1ED760</item>
+    <string name="retry">Try again</string>
 
-        <item name="android:windowBackground">#121212</item>
+    <string name="loading">Loading CPOTIFY…</string>
 
-        <item name="android:statusBarColor">
-            @android:color/transparent
-        </item>
+    <string name="connection_error">
+        Unable to connect
+    </string>
 
-        <item name="android:navigationBarColor">
-            @android:color/transparent
-        </item>
+    <string name="connection_error_description">
+        CPOTIFY is temporarily unavailable. Please try again.
+    </string>
 
-        <item name="android:windowLightStatusBar">
-            false
-        </item>
+    <string name="secure_connection_error">
+        Secure connection unavailable
+    </string>
 
-        <item name="android:windowLightNavigationBar">
-            false
-        </item>
+    <string name="secure_connection_description">
+        A secure connection to CPOTIFY could not be established.
+    </string>
 
-        <item name="android:windowActionModeOverlay">
-            true
-        </item>
+    <string name="renderer_error">
+        CPOTIFY needs to restart
+    </string>
 
-        <item name="android:windowNoTitle">
-            true
-        </item>
+    <string name="renderer_error_description">
+        The application could not continue displaying this page.
+    </string>
 
-        <item name="android:windowSoftInputMode">
-            adjustResize
-        </item>
+    <string name="file_selection_error">
+        Unable to select this file.
+    </string>
 
-    </style>
-
-    <!-- Native startup screen -->
-
-    <style
-        name="Theme.CPOTIFY.Starting"
-        parent="Theme.SplashScreen">
-
-        <item name="windowSplashScreenBackground">
-            #121212
-        </item>
-
-        <item name="windowSplashScreenAnimatedIcon">
-            @drawable/ic_launcher
-        </item>
-
-        <item name="postSplashScreenTheme">
-            @style/Theme.CPOTIFY
-        </item>
-
-    </style>
+    <string name="external_link_error">
+        Unable to open this link.
+    </string>
 
 </resources>
