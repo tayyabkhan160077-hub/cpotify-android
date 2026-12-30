@@ -2,140 +2,337 @@ package com.cpotify.app
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.http.SslError
+import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.MimeTypeMap
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+
+/**
+ * =====================================================
+ * CPOTIFY V1.2.1.9
+ * Android Native Application Engine
+ *
+ * APK Version: 1.1.0
+ * =====================================================
+ */
 
 class MainActivity : AppCompatActivity() {
 
     companion object {
 
-        private const val WEBSITE_URL =
-            "https://cpotify.cu.ma/"
+        private const val TRUSTED_HOST = "cpotify.cu.ma"
 
-        private const val ALLOWED_HOST =
-            "cpotify.cu.ma"
+        private const val APP_BACKGROUND = "#121212"
 
-        private const val APP_VERSION =
-            "1.0.0"
+        private const val APP_ACCENT = "#1ED760"
+
+        private const val TEXT_SECONDARY = "#A7A7A7"
+
     }
+
+    private lateinit var rootLayout: FrameLayout
 
     private lateinit var webView: WebView
 
     private lateinit var progressBar: ProgressBar
 
-    private lateinit var errorLayout: LinearLayout
+    private lateinit var errorScreen: ScrollView
 
-    private lateinit var errorMessage: TextView
+    private lateinit var errorTitle: TextView
+
+    private lateinit var errorDescription: TextView
+
+    private lateinit var retryButton: Button
+
+    private lateinit var websiteUrl: String
+
+    private var lastPageUrl: String = ""
+
+    private var currentPageUrl: String = ""
 
     private var pageFailed = false
 
-    private var lastPageUrl = WEBSITE_URL
+    private var rendererGone = false
+
+    private var backHandling = false
+
+    private var fileChooserActive = false
 
     private var fileCallback:
         ValueCallback<Array<Uri>>? = null
 
-    private val filePicker =
-        registerForActivityResult(
-            ActivityResultContracts.StartActivityForResult()
-        ) { result ->
 
-            val callback = fileCallback
+    /*
+    |--------------------------------------------------------------------------
+    | Android File Picker
+    |--------------------------------------------------------------------------
+    */
 
-            fileCallback = null
+    private val filePicker = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
 
-            val files =
-                WebChromeClient.FileChooserParams.parseResult(
-                    result.resultCode,
-                    result.data
-                )
+        fileChooserActive = false
 
-            callback?.onReceiveValue(files)
+        val callback = fileCallback
+
+        fileCallback = null
+
+        if (callback != null) {
+
+            if (
+                result.resultCode == RESULT_OK &&
+                !rendererGone &&
+                isTrustedUrl(webView.url)
+            ) {
+
+                val selectedFiles = mutableListOf<Uri>()
+
+                val intent = result.data
+
+                val clipData = intent?.clipData
+
+                if (clipData != null) {
+
+                    for (index in 0 until clipData.itemCount) {
+
+                        val uri = clipData.getItemAt(index).uri
+
+                        if (uri != null) {
+
+                            selectedFiles.add(uri)
+
+                        }
+
+                    }
+
+                } else {
+
+                    intent?.data?.let { uri ->
+
+                        selectedFiles.add(uri)
+
+                    }
+
+                }
+
+                val safeFiles = selectedFiles
+                    .distinct()
+                    .filter { uri ->
+
+                        isSafeSelectedFile(uri)
+
+                    }
+                    .toTypedArray()
+
+                if (safeFiles.isNotEmpty()) {
+
+                    callback.onReceiveValue(safeFiles)
+
+                } else {
+
+                    callback.onReceiveValue(null)
+
+                    showToast(
+                        getString(R.string.file_selection_error)
+                    )
+
+                }
+
+            } else {
+
+                callback.onReceiveValue(null)
+
+            }
+
         }
+
+    }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | Application Initialization
+    |--------------------------------------------------------------------------
+    */
 
     override fun onCreate(savedInstanceState: Bundle?) {
 
+        installSplashScreen()
+
         super.onCreate(savedInstanceState)
+
+        websiteUrl = getString(R.string.website_url)
+
+        lastPageUrl = websiteUrl
+
+        configureWindow()
 
         createInterface()
 
         configureWebView()
 
-        configureBackButton()
+        configureBackNavigation()
 
-        val restored = savedInstanceState?.let {
-            webView.restoreState(it)
+        if (savedInstanceState != null) {
+
+            val savedUrl = savedInstanceState
+                .getString("last_page_url")
+
+            if (isTrustedUrl(savedUrl)) {
+
+                lastPageUrl = savedUrl!!
+
+            }
+
+            val restoredState = webView.restoreState(
+                savedInstanceState
+            )
+
+            if (restoredState == null) {
+
+                loadWebsite(lastPageUrl)
+
+            } else {
+
+                val restoredUrl = webView.url
+
+                if (isTrustedUrl(restoredUrl)) {
+
+                    lastPageUrl = restoredUrl!!
+
+                    currentPageUrl = restoredUrl
+
+                } else {
+
+                    loadWebsite(websiteUrl)
+
+                }
+
+            }
+
+        } else {
+
+            loadWebsite(websiteUrl)
+
         }
 
-        if (restored == null) {
-
-            webView.loadUrl(WEBSITE_URL)
-        }
     }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | Android Window Configuration
+    |--------------------------------------------------------------------------
+    */
+
+    @Suppress("DEPRECATION")
+    private fun configureWindow() {
+
+        WindowCompat.setDecorFitsSystemWindows(
+            window,
+            false
+        )
+
+        window.statusBarColor = Color.TRANSPARENT
+
+        window.navigationBarColor = Color.TRANSPARENT
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+
+            window.isStatusBarContrastEnforced = false
+
+            window.isNavigationBarContrastEnforced = false
+
+        }
+
+        window.decorView.setBackgroundColor(
+            Color.parseColor(APP_BACKGROUND)
+        )
+
+    }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | Native Application Interface
+    |--------------------------------------------------------------------------
+    */
 
     private fun createInterface() {
 
-        val root = FrameLayout(this).apply {
+        rootLayout = FrameLayout(this).apply {
+
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
 
             setBackgroundColor(
-                Color.parseColor("#121212")
-            )
-        }
-
-        ViewCompat.setOnApplyWindowInsetsListener(root) {
-            view, insets ->
-
-            val bars = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or
-                WindowInsetsCompat.Type.displayCutout() or
-                WindowInsetsCompat.Type.ime()
+                Color.parseColor(APP_BACKGROUND)
             )
 
-            view.setPadding(
-                bars.left,
-                bars.top,
-                bars.right,
-                bars.bottom
-            )
-
-            insets
         }
 
         webView = WebView(this).apply {
 
-            setBackgroundColor(
-                Color.parseColor("#121212")
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
             )
 
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
+            setBackgroundColor(
+                Color.parseColor(APP_BACKGROUND)
             )
+
+            isVerticalScrollBarEnabled = false
+
+            isHorizontalScrollBarEnabled = false
+
+            overScrollMode = View.OVER_SCROLL_NEVER
+
         }
+
+        rootLayout.addView(webView)
 
         progressBar = ProgressBar(
             this,
@@ -143,21 +340,126 @@ class MainActivity : AppCompatActivity() {
             android.R.attr.progressBarStyleHorizontal
         ).apply {
 
-            max = 100
-
-            progressTintList =
-                android.content.res.ColorStateList.valueOf(
-                    Color.parseColor("#1ED760")
-                )
-
             layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
                 dp(3),
                 Gravity.TOP
             )
+
+            max = 100
+
+            progress = 0
+
+            progressTintList = ColorStateList.valueOf(
+                Color.parseColor(APP_ACCENT)
+            )
+
+            progressBackgroundTintList =
+                ColorStateList.valueOf(
+                    Color.parseColor(APP_BACKGROUND)
+                )
+
+            visibility = View.GONE
+
+            contentDescription = getString(
+                R.string.loading
+            )
+
         }
 
-        errorLayout = LinearLayout(this).apply {
+        rootLayout.addView(progressBar)
+
+        createErrorScreen()
+
+        rootLayout.addView(errorScreen)
+
+        setContentView(rootLayout)
+
+        configureWindowInsets()
+
+    }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | Safe Areas And Keyboard Insets
+    |--------------------------------------------------------------------------
+    */
+
+    private fun configureWindowInsets() {
+
+        val controller = WindowCompat.getInsetsController(
+            window,
+            rootLayout
+        )
+
+        controller.isAppearanceLightStatusBars = false
+
+        controller.isAppearanceLightNavigationBars = false
+
+        ViewCompat.setOnApplyWindowInsetsListener(
+            rootLayout
+        ) { view, windowInsets ->
+
+            val insets = windowInsets.getInsets(
+
+                WindowInsetsCompat.Type.systemBars() or
+
+                WindowInsetsCompat.Type.displayCutout() or
+
+                WindowInsetsCompat.Type.ime()
+
+            )
+
+            view.setPadding(
+
+                insets.left,
+
+                insets.top,
+
+                insets.right,
+
+                insets.bottom
+
+            )
+
+            WindowInsetsCompat.CONSUMED
+
+        }
+
+        ViewCompat.requestApplyInsets(rootLayout)
+
+    }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | Native Connection Error Screen
+    |--------------------------------------------------------------------------
+    */
+
+    private fun createErrorScreen() {
+
+        errorScreen = ScrollView(this).apply {
+
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+
+            setBackgroundColor(
+                Color.parseColor(APP_BACKGROUND)
+            )
+
+            isFillViewport = true
+
+            isVerticalScrollBarEnabled = false
+
+            visibility = View.GONE
+
+        }
+
+        val container = LinearLayout(this).apply {
 
             orientation = LinearLayout.VERTICAL
 
@@ -170,98 +472,152 @@ class MainActivity : AppCompatActivity() {
                 dp(28)
             )
 
-            setBackgroundColor(
-                Color.parseColor("#121212")
+            layoutParams = ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
             )
 
-            visibility = View.GONE
-
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
         }
 
-        val title = TextView(this).apply {
+        val logo = ImageView(this).apply {
 
-            text = "CPOTIFY"
+            setImageResource(R.drawable.ic_launcher)
 
-            textSize = 32f
+            scaleType = ImageView.ScaleType.FIT_CENTER
 
-            gravity = Gravity.CENTER
-
-            setTextColor(
-                Color.parseColor("#1ED760")
+            contentDescription = getString(
+                R.string.app_name
             )
 
-            setTypeface(
-                null,
-                android.graphics.Typeface.BOLD
-            )
+            layoutParams = LinearLayout.LayoutParams(
+                dp(88),
+                dp(88)
+            ).apply {
+
+                bottomMargin = dp(24)
+
+            }
+
         }
 
-        errorMessage = TextView(this).apply {
+        container.addView(logo)
 
-            text = "Unable to connect to CPOTIFY."
+        errorTitle = TextView(this).apply {
 
-            textSize = 16f
+            textSize = 23f
 
             gravity = Gravity.CENTER
 
             setTextColor(Color.WHITE)
 
-            setPadding(
-                0,
-                dp(20),
-                0,
-                dp(20)
+            setTypeface(
+                Typeface.DEFAULT,
+                Typeface.BOLD
             )
+
         }
 
-        val retryButton = Button(this).apply {
+        container.addView(errorTitle)
 
-            text = "Try again"
+        errorDescription = TextView(this).apply {
 
-            setTextColor(Color.BLACK)
+            textSize = 14f
 
-            backgroundTintList =
-                android.content.res.ColorStateList.valueOf(
-                    Color.parseColor("#1ED760")
+            gravity = Gravity.CENTER
+
+            setTextColor(
+                Color.parseColor(TEXT_SECONDARY)
+            )
+
+            setLineSpacing(dp(3).toFloat(), 1f)
+
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+
+                topMargin = dp(12)
+
+                bottomMargin = dp(28)
+
+            }
+
+        }
+
+        container.addView(errorDescription)
+
+        retryButton = Button(this).apply {
+
+            text = getString(R.string.retry)
+
+            textSize = 14f
+
+            isAllCaps = false
+
+            setTextColor(
+                Color.parseColor("#07170D")
+            )
+
+            setTypeface(
+                Typeface.DEFAULT,
+                Typeface.BOLD
+            )
+
+            background = GradientDrawable().apply {
+
+                setColor(
+                    Color.parseColor(APP_ACCENT)
                 )
+
+                cornerRadius = dp(24).toFloat()
+
+            }
+
+            layoutParams = LinearLayout.LayoutParams(
+                dp(180),
+                dp(48)
+            )
 
             setOnClickListener {
 
-                retryPage()
+                if (rendererGone) {
+
+                    recreate()
+
+                } else {
+
+                    loadWebsite(lastPageUrl)
+
+                }
+
             }
+
         }
 
-        errorLayout.addView(title)
+        container.addView(retryButton)
 
-        errorLayout.addView(errorMessage)
+        errorScreen.addView(container)
 
-        errorLayout.addView(retryButton)
-
-        root.addView(webView)
-
-        root.addView(errorLayout)
-
-        root.addView(progressBar)
-
-        setContentView(root)
-
-        ViewCompat.requestApplyInsets(root)
     }
 
+
+    /*
+    |--------------------------------------------------------------------------
+    | Secure WebView Configuration
+    |--------------------------------------------------------------------------
+    */
+
     @SuppressLint("SetJavaScriptEnabled")
+    @Suppress("DEPRECATION")
     private fun configureWebView() {
 
-        WebView.setWebContentsDebuggingEnabled(false)
-
-        webView.settings.apply {
+        with(webView.settings) {
 
             javaScriptEnabled = true
 
             domStorageEnabled = true
+
+            databaseEnabled = true
 
             allowFileAccess = false
 
@@ -272,8 +628,7 @@ class MainActivity : AppCompatActivity() {
             allowUniversalAccessFromFileURLs = false
 
             mixedContentMode =
-                android.webkit.WebSettings
-                    .MIXED_CONTENT_NEVER_ALLOW
+                WebSettings.MIXED_CONTENT_NEVER_ALLOW
 
             mediaPlaybackRequiresUserGesture = true
 
@@ -291,339 +646,1039 @@ class MainActivity : AppCompatActivity() {
 
             loadWithOverviewMode = true
 
+            textZoom = 100
+
+            cacheMode = WebSettings.LOAD_DEFAULT
+
             safeBrowsingEnabled = true
 
             userAgentString =
-                "$userAgentString CPOTIFYAndroid/$APP_VERSION"
+                "$userAgentString CPOTIFYAndroid/1.1.0"
+
         }
 
-        CookieManager.getInstance().apply {
+        val cookies = CookieManager.getInstance()
 
-            setAcceptCookie(true)
+        cookies.setAcceptCookie(true)
 
-            setAcceptThirdPartyCookies(
-                webView,
-                false
-            )
+        cookies.setAcceptThirdPartyCookies(
+            webView,
+            false
+        )
+
+        WebView.setWebContentsDebuggingEnabled(false)
+
+        configureWebViewClient()
+
+        configureChromeClient()
+
+    }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | Trusted Website Validation
+    |--------------------------------------------------------------------------
+    */
+
+    private fun isTrustedUrl(value: String?): Boolean {
+
+        if (value.isNullOrBlank()) {
+
+            return false
+
         }
+
+        return try {
+
+            val uri = Uri.parse(value)
+
+            uri.scheme.equals(
+                "https",
+                ignoreCase = true
+            ) &&
+
+            uri.host.equals(
+                TRUSTED_HOST,
+                ignoreCase = true
+            ) &&
+
+            uri.userInfo == null &&
+
+            (uri.port == -1 || uri.port == 443)
+
+        } catch (_: Exception) {
+
+            false
+
+        }
+
+    }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | WebView Navigation And Security
+    |--------------------------------------------------------------------------
+    */
+
+    private fun configureWebViewClient() {
 
         webView.webViewClient = object : WebViewClient() {
 
             override fun shouldOverrideUrlLoading(
+
                 view: WebView,
+
                 request: WebResourceRequest
+
             ): Boolean {
 
-                val uri = request.url
+                val destination = request.url.toString()
 
-                if (isTrustedUrl(uri)) {
+                if (isTrustedUrl(destination)) {
 
                     return false
+
+                }
+
+                if (!request.isForMainFrame) {
+
+                    return true
+
                 }
 
                 if (
-                    request.isForMainFrame &&
-                    uri.scheme == "https"
+
+                    request.url.scheme.equals(
+                        "https",
+                        ignoreCase = true
+                    ) &&
+
+                    request.hasGesture()
+
                 ) {
 
-                    openExternalLink(uri)
+                    openExternalLink(request.url)
+
                 }
 
                 return true
+
             }
 
             override fun onPageStarted(
+
                 view: WebView,
+
                 url: String?,
+
                 favicon: android.graphics.Bitmap?
+
             ) {
 
-                super.onPageStarted(
-                    view,
-                    url,
-                    favicon
-                )
+                cancelFileSelection()
 
-                if (
-                    url != null &&
-                    isTrustedUrl(Uri.parse(url))
-                ) {
+                if (!isTrustedUrl(url)) {
 
-                    lastPageUrl = url
+                    view.stopLoading()
+
+                    showConnectionError(
+                        secureError = true
+                    )
+
+                    return
+
                 }
+
+                currentPageUrl = url!!
+
+                lastPageUrl = url
 
                 pageFailed = false
 
-                errorLayout.visibility = View.GONE
+                errorScreen.visibility = View.GONE
 
-                webView.visibility = View.VISIBLE
+                view.visibility = View.VISIBLE
+
+                progressBar.progress = 0
 
                 progressBar.visibility = View.VISIBLE
 
-                progressBar.progress = 0
             }
 
             override fun onPageFinished(
+
                 view: WebView,
+
                 url: String?
+
             ) {
 
-                super.onPageFinished(view, url)
+                if (
+
+                    pageFailed ||
+
+                    !isTrustedUrl(url) ||
+
+                    url != currentPageUrl
+
+                ) {
+
+                    return
+
+                }
 
                 progressBar.visibility = View.GONE
 
-                if (!pageFailed) {
+                errorScreen.visibility = View.GONE
 
-                    errorLayout.visibility = View.GONE
-
-                    webView.visibility = View.VISIBLE
-                }
+                view.visibility = View.VISIBLE
 
                 CookieManager.getInstance().flush()
+
             }
 
             override fun onReceivedError(
+
                 view: WebView,
+
                 request: WebResourceRequest,
+
                 error: WebResourceError
+
             ) {
 
-                super.onReceivedError(
-                    view,
-                    request,
-                    error
-                )
+                if (
 
-                if (request.isForMainFrame) {
+                    request.isForMainFrame &&
 
-                    showError(
-                        "Unable to connect to CPOTIFY.\n" +
-                        "Check your internet connection."
-                    )
+                    request.url.toString() == currentPageUrl
+
+                ) {
+
+                    showConnectionError()
+
                 }
+
             }
 
             override fun onReceivedHttpError(
+
                 view: WebView,
+
                 request: WebResourceRequest,
+
                 errorResponse: WebResourceResponse
+
             ) {
 
-                super.onReceivedHttpError(
-                    view,
-                    request,
-                    errorResponse
-                )
-
                 if (
+
                     request.isForMainFrame &&
+
+                    request.url.toString() == currentPageUrl &&
+
                     errorResponse.statusCode >= 500
+
                 ) {
 
-                    showError(
-                        "CPOTIFY server is temporarily " +
-                        "unavailable.\nPlease try again."
-                    )
+                    showConnectionError()
+
                 }
+
             }
 
             override fun onReceivedSslError(
+
                 view: WebView,
+
                 handler: SslErrorHandler,
+
                 error: SslError
+
             ) {
 
                 handler.cancel()
 
-                showError(
-                    "A secure connection could not " +
-                    "be established.\nPlease try again later."
-                )
-            }
-        }
+                if (
 
-        webView.webChromeClient =
-            object : WebChromeClient() {
+                    error.url == currentPageUrl ||
 
-                override fun onProgressChanged(
-                    view: WebView,
-                    newProgress: Int
+                    error.url == view.url
+
                 ) {
 
-                    progressBar.progress = newProgress
+                    showConnectionError(
+                        secureError = true
+                    )
 
-                    progressBar.visibility =
-                        if (
-                            newProgress >= 100 ||
-                            pageFailed
-                        ) {
+                }
 
-                            View.GONE
+            }
+
+            override fun onRenderProcessGone(
+
+                view: WebView,
+
+                detail: RenderProcessGoneDetail
+
+            ): Boolean {
+
+                cancelFileSelection()
+
+                rendererGone = true
+
+                pageFailed = true
+
+                rootLayout.removeView(view)
+
+                view.destroy()
+
+                progressBar.visibility = View.GONE
+
+                errorTitle.text = getString(
+                    R.string.renderer_error
+                )
+
+                errorDescription.text = getString(
+                    R.string.renderer_error_description
+                )
+
+                errorScreen.visibility = View.VISIBLE
+
+                return true
+
+            }
+
+        }
+
+    }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | Chrome Client And Upload Integration
+    |--------------------------------------------------------------------------
+    */
+
+    private fun configureChromeClient() {
+
+        webView.webChromeClient = object : WebChromeClient() {
+
+            override fun onProgressChanged(
+
+                view: WebView,
+
+                newProgress: Int
+
+            ) {
+
+                if (pageFailed || rendererGone) {
+
+                    return
+
+                }
+
+                progressBar.progress = newProgress
+
+                progressBar.visibility = if (
+                    newProgress >= 100
+                ) {
+
+                    View.GONE
+
+                } else {
+
+                    View.VISIBLE
+
+                }
+
+            }
+
+            override fun onShowFileChooser(
+
+                webView: WebView,
+
+                filePathCallback: ValueCallback<Array<Uri>>,
+
+                fileChooserParams: FileChooserParams
+
+            ): Boolean {
+
+                if (
+
+                    !isTrustedUrl(webView.url) ||
+
+                    fileChooserActive ||
+
+                    rendererGone
+
+                ) {
+
+                    filePathCallback.onReceiveValue(null)
+
+                    return true
+
+                }
+
+                cancelFileSelection()
+
+                fileCallback = filePathCallback
+
+                val acceptedTypes = fileChooserParams
+                    .acceptTypes
+                    .orEmpty()
+                    .flatMap { it.split(",") }
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .mapNotNull { type ->
+
+                        if (type.startsWith(".")) {
+
+                            MimeTypeMap
+                                .getSingleton()
+                                .getMimeTypeFromExtension(
+
+                                    type.removePrefix(".")
+                                        .lowercase()
+
+                                )
+
+                        } else if (type.contains("/")) {
+
+                            type
 
                         } else {
 
-                            View.VISIBLE
+                            null
+
                         }
+
+                    }
+                    .distinct()
+
+                val pickerIntent = Intent(
+                    Intent.ACTION_OPEN_DOCUMENT
+                ).apply {
+
+                    addCategory(
+                        Intent.CATEGORY_OPENABLE
+                    )
+
+                    type = if (acceptedTypes.size == 1) {
+
+                        acceptedTypes.first()
+
+                    } else {
+
+                        "*/*"
+
+                    }
+
+                    if (acceptedTypes.size > 1) {
+
+                        putExtra(
+
+                            Intent.EXTRA_MIME_TYPES,
+
+                            acceptedTypes.toTypedArray()
+
+                        )
+
+                    }
+
+                    putExtra(
+
+                        Intent.EXTRA_ALLOW_MULTIPLE,
+
+                        fileChooserParams.mode ==
+                            FileChooserParams.MODE_OPEN_MULTIPLE
+
+                    )
+
+                    addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+
                 }
 
-                override fun onShowFileChooser(
-                    webView: WebView,
-                    callback: ValueCallback<Array<Uri>>,
-                    params: FileChooserParams
-                ): Boolean {
+                return try {
 
-                    val currentUrl = webView.url
+                    fileChooserActive = true
+
+                    filePicker.launch(pickerIntent)
+
+                    true
+
+                } catch (_: Exception) {
+
+                    fileChooserActive = false
+
+                    cancelFileSelection()
+
+                    showToast(
+                        getString(
+                            R.string.file_selection_error
+                        )
+                    )
+
+                    true
+
+                }
+
+            }
+
+        }
+
+    }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | File Selection Security
+    |--------------------------------------------------------------------------
+    */
+
+    @Suppress("DEPRECATION")
+    private fun isSafeSelectedFile(uri: Uri): Boolean {
+
+        if (uri.scheme != "content") {
+
+            return false
+
+        }
+
+        val authority = uri.authority ?: return false
+
+        return try {
+
+            val provider = packageManager
+                .resolveContentProvider(
+                    authority,
+                    0
+                )
+
+            if (
+
+                provider?.applicationInfo?.uid ==
+                    applicationInfo.uid
+
+            ) {
+
+                return false
+
+            }
+
+            val permission = checkUriPermission(
+
+                uri,
+
+                Process.myPid(),
+
+                Process.myUid(),
+
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+
+            )
+
+            permission == PackageManager.PERMISSION_GRANTED
+
+        } catch (_: Exception) {
+
+            false
+
+        }
+
+    }
+
+    private fun cancelFileSelection() {
+
+        val callback = fileCallback
+
+        fileCallback = null
+
+        callback?.onReceiveValue(null)
+
+    }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | Android Back Navigation
+    |--------------------------------------------------------------------------
+    */
+
+    private fun configureBackNavigation() {
+
+        onBackPressedDispatcher.addCallback(
+
+            this,
+
+            object : OnBackPressedCallback(true) {
+
+                override fun handleOnBackPressed() {
+
+                    handleNativeBack()
+
+                }
+
+            }
+
+        )
+
+    }
+
+    private fun handleNativeBack() {
+
+        if (backHandling) {
+
+            return
+
+        }
+
+        if (
+
+            rendererGone ||
+
+            errorScreen.visibility == View.VISIBLE ||
+
+            !isTrustedUrl(webView.url)
+
+        ) {
+
+            navigateBackOrMinimize()
+
+            return
+
+        }
+
+        backHandling = true
+
+        val script = """
+            (function () {
+
+                try {
+
+                    const player =
+                        window.CPOTIFYMobilePlayer;
 
                     if (
-                        currentUrl == null ||
-                        !isTrustedUrl(Uri.parse(currentUrl))
+                        player &&
+                        typeof player.isOpen === 'function' &&
+                        typeof player.close === 'function' &&
+                        player.isOpen()
                     ) {
 
-                        callback.onReceiveValue(null)
+                        player.close();
 
-                        return true
+                        return true;
+
                     }
 
-                    fileCallback?.onReceiveValue(null)
+                    const dialogs =
+                        document.querySelectorAll(
+                            'dialog[open]'
+                        );
 
-                    fileCallback = callback
+                    if (dialogs.length > 0) {
 
-                    try {
+                        const dialog =
+                            dialogs[dialogs.length - 1];
 
-                        val intent = params.createIntent()
+                        const closeButton =
+                            dialog.querySelector(
+                                '#closeUploadModal,' +
+                                '.metadata-close,' +
+                                '.artwork-close-button,' +
+                                '.cpotify-privacy-close,' +
+                                '.cpotify-library-dialog-close,' +
+                                '.cpotify-playlist-close'
+                            );
 
-                        filePicker.launch(intent)
+                        if (
+                            closeButton &&
+                            !closeButton.disabled
+                        ) {
 
-                    } catch (exception: Exception) {
+                            closeButton.click();
 
-                        fileCallback?.onReceiveValue(null)
+                        }
 
-                        fileCallback = null
+                        return true;
 
-                        Toast.makeText(
-                            this@MainActivity,
-                            "Unable to open file picker.",
-                            Toast.LENGTH_SHORT
-                        ).show()
                     }
 
-                    return true
+                    const homeView =
+                        document.getElementById(
+                            'homeView'
+                        );
+
+                    const homeButton =
+                        document.querySelector(
+                            '.mobile-nav [data-view="home"]'
+                        );
+
+                    if (
+                        homeView &&
+                        homeButton &&
+                        homeView.getClientRects().length === 0
+                    ) {
+
+                        homeButton.click();
+
+                        return true;
+
+                    }
+
+                    return false;
+
+                } catch (error) {
+
+                    return false;
+
                 }
+
+            })();
+        """.trimIndent()
+
+        webView.evaluateJavascript(script) { result ->
+
+            backHandling = false
+
+            if (
+
+                !isFinishing &&
+
+                !isDestroyed &&
+
+                result != "true"
+
+            ) {
+
+                navigateBackOrMinimize()
+
             }
+
+        }
+
     }
 
-    private fun isTrustedUrl(uri: Uri): Boolean {
+    private fun navigateBackOrMinimize() {
 
-        return uri.scheme.equals(
-            "https",
-            ignoreCase = true
-        ) && uri.host.equals(
-            ALLOWED_HOST,
-            ignoreCase = true
-        ) && (
-            uri.port == -1 ||
-            uri.port == 443
+        if (!rendererGone && webView.canGoBack()) {
+
+            val history = webView.copyBackForwardList()
+
+            val previousIndex = history.currentIndex - 1
+
+            if (previousIndex >= 0) {
+
+                val previousPage = history
+                    .getItemAtIndex(previousIndex)
+
+                if (isTrustedUrl(previousPage?.url)) {
+
+                    pageFailed = false
+
+                    errorScreen.visibility = View.GONE
+
+                    webView.visibility = View.VISIBLE
+
+                    webView.goBack()
+
+                    return
+
+                }
+
+            }
+
+        }
+
+        moveTaskToBack(true)
+
+    }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | Website Loading
+    |--------------------------------------------------------------------------
+    */
+
+    private fun loadWebsite(value: String) {
+
+        if (rendererGone) {
+
+            recreate()
+
+            return
+
+        }
+
+        val destination = if (isTrustedUrl(value)) {
+
+            value
+
+        } else {
+
+            websiteUrl
+
+        }
+
+        lastPageUrl = destination
+
+        currentPageUrl = destination
+
+        if (!hasInternetConnection()) {
+
+            showConnectionError()
+
+            return
+
+        }
+
+        pageFailed = false
+
+        errorScreen.visibility = View.GONE
+
+        webView.visibility = View.VISIBLE
+
+        progressBar.progress = 0
+
+        progressBar.visibility = View.VISIBLE
+
+        webView.loadUrl(destination)
+
+    }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | Connection Management
+    |--------------------------------------------------------------------------
+    */
+
+    private fun hasInternetConnection(): Boolean {
+
+        val manager = getSystemService(
+            CONNECTIVITY_SERVICE
+        ) as ConnectivityManager
+
+        val network = manager.activeNetwork
+            ?: return false
+
+        val capabilities = manager
+            .getNetworkCapabilities(network)
+            ?: return false
+
+        return capabilities.hasCapability(
+
+            NetworkCapabilities.NET_CAPABILITY_INTERNET
+
         )
+
     }
+
+    private fun showConnectionError(
+
+        secureError: Boolean = false
+
+    ) {
+
+        if (rendererGone) {
+
+            return
+
+        }
+
+        pageFailed = true
+
+        progressBar.visibility = View.GONE
+
+        webView.visibility = View.INVISIBLE
+
+        when {
+
+            secureError -> {
+
+                errorTitle.text = getString(
+                    R.string.secure_connection_error
+                )
+
+                errorDescription.text = getString(
+                    R.string.secure_connection_description
+                )
+
+            }
+
+            !hasInternetConnection() -> {
+
+                errorTitle.text = getString(
+                    R.string.no_internet
+                )
+
+                errorDescription.text = getString(
+                    R.string.offline_description
+                )
+
+            }
+
+            else -> {
+
+                errorTitle.text = getString(
+                    R.string.connection_error
+                )
+
+                errorDescription.text = getString(
+                    R.string.connection_error_description
+                )
+
+            }
+
+        }
+
+        errorScreen.visibility = View.VISIBLE
+
+    }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | External Links
+    |--------------------------------------------------------------------------
+    */
 
     private fun openExternalLink(uri: Uri) {
 
         try {
 
             startActivity(
-                Intent(Intent.ACTION_VIEW, uri)
+
+                Intent(
+                    Intent.ACTION_VIEW,
+                    uri
+                )
+
             )
 
-        } catch (exception: Exception) {
+        } catch (_: Exception) {
 
-            Toast.makeText(
-                this,
-                "Unable to open link.",
-                Toast.LENGTH_SHORT
-            ).show()
+            showToast(
+                getString(R.string.external_link_error)
+            )
+
         }
+
     }
 
-    private fun showError(message: String) {
 
-        pageFailed = true
+    /*
+    |--------------------------------------------------------------------------
+    | Utility Methods
+    |--------------------------------------------------------------------------
+    */
 
-        errorMessage.text = message
+    private fun dp(value: Int): Int {
 
-        progressBar.visibility = View.GONE
+        return (
 
-        webView.visibility = View.GONE
+            value * resources.displayMetrics.density + 0.5f
 
-        errorLayout.visibility = View.VISIBLE
+        ).toInt()
+
     }
 
-    private fun retryPage() {
+    private fun showToast(message: String) {
 
-        pageFailed = false
+        Toast.makeText(
 
-        errorLayout.visibility = View.GONE
-
-        webView.visibility = View.VISIBLE
-
-        webView.loadUrl(lastPageUrl)
-    }
-
-    private fun configureBackButton() {
-
-        onBackPressedDispatcher.addCallback(
             this,
-            object : OnBackPressedCallback(true) {
 
-                override fun handleOnBackPressed() {
+            message,
 
-                    if (webView.canGoBack()) {
+            Toast.LENGTH_SHORT
 
-                        webView.goBack()
+        ).show()
 
-                    } else {
-
-                        moveTaskToBack(true)
-                    }
-                }
-            }
-        )
     }
 
-    override fun onSaveInstanceState(
-        outState: Bundle
-    ) {
 
-        webView.saveState(outState)
+    /*
+    |--------------------------------------------------------------------------
+    | Application Lifecycle
+    |--------------------------------------------------------------------------
+    */
 
-        super.onSaveInstanceState(outState)
+    override fun onResume() {
+
+        super.onResume()
+
+        if (::webView.isInitialized && !rendererGone) {
+
+            webView.onResume()
+
+        }
+
     }
 
     override fun onPause() {
 
         CookieManager.getInstance().flush()
 
+        /*
+         * Preserve the WebView playback lifecycle.
+         *
+         * Do not globally pause WebView timers here.
+         */
+
         super.onPause()
+
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+
+        outState.putString(
+
+            "last_page_url",
+
+            lastPageUrl
+
+        )
+
+        if (::webView.isInitialized && !rendererGone) {
+
+            webView.saveState(outState)
+
+        }
+
+        super.onSaveInstanceState(outState)
+
     }
 
     override fun onDestroy() {
 
-        fileCallback?.onReceiveValue(null)
+        cancelFileSelection()
 
-        fileCallback = null
+        if (::webView.isInitialized && !rendererGone) {
 
-        CookieManager.getInstance().flush()
+            webView.stopLoading()
 
-        webView.stopLoading()
+            (webView.parent as? ViewGroup)
+                ?.removeView(webView)
 
-        webView.destroy()
+            webView.destroy()
+
+        }
 
         super.onDestroy()
+
     }
 
-    private fun dp(value: Int): Int {
-
-        return (
-            value * resources.displayMetrics.density
-        ).toInt()
-    }
 }
+
+/*
+|--------------------------------------------------------------------------
+| END OF CPOTIFY ANDROID NATIVE ENGINE
+|--------------------------------------------------------------------------
+*/
