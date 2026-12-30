@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -46,28 +47,45 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 
-/**
- * =====================================================
- * CPOTIFY V1.2.1.9
- * Android Native Application Engine
- *
- * APK Version: 1.1.0
- * =====================================================
- */
+/*
+|--------------------------------------------------------------------------
+| CPOTIFY V1.2.1.9.1
+| Android Native Application Engine
+| Compilation Hotfix HF-001
+| APK Version: 1.1.0
+|--------------------------------------------------------------------------
+*/
 
 class MainActivity : AppCompatActivity() {
 
     companion object {
 
-        private const val TRUSTED_HOST = "cpotify.cu.ma"
+        private const val WEBSITE_URL =
+            "https://cpotify.cu.ma/"
 
-        private const val APP_BACKGROUND = "#121212"
+        private const val ALLOWED_HOST =
+            "cpotify.cu.ma"
 
-        private const val APP_ACCENT = "#1ED760"
+        private const val APP_VERSION =
+            "1.1.0"
 
-        private const val TEXT_SECONDARY = "#A7A7A7"
+        private const val APP_BACKGROUND =
+            "#121212"
+
+        private const val APP_ACCENT =
+            "#1ED760"
+
+        private const val TEXT_SECONDARY =
+            "#A7A7A7"
 
     }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | Application State
+    |--------------------------------------------------------------------------
+    */
 
     private lateinit var rootLayout: FrameLayout
 
@@ -83,11 +101,9 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var retryButton: Button
 
-    private lateinit var websiteUrl: String
+    private var lastPageUrl = WEBSITE_URL
 
-    private var lastPageUrl: String = ""
-
-    private var currentPageUrl: String = ""
+    private var currentPageUrl = WEBSITE_URL
 
     private var pageFailed = false
 
@@ -103,41 +119,60 @@ class MainActivity : AppCompatActivity() {
 
     /*
     |--------------------------------------------------------------------------
-    | Android File Picker
+    | Android File Picker Result
     |--------------------------------------------------------------------------
     */
 
-    private val filePicker = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
+    private val filePicker =
+        registerForActivityResult(
+            ActivityResultContracts.StartActivityForResult()
+        ) { result ->
 
-        fileChooserActive = false
+            fileChooserActive = false
 
-        val callback = fileCallback
+            val callback = fileCallback
 
-        fileCallback = null
+            fileCallback = null
 
-        if (callback != null) {
+            if (callback != null) {
 
-            if (
-                result.resultCode == RESULT_OK &&
-                !rendererGone &&
-                isTrustedUrl(webView.url)
-            ) {
+                if (
+                    result.resultCode != RESULT_OK ||
+                    rendererGone ||
+                    !isTrustedUrl(webView.url)
+                ) {
 
-                val selectedFiles = mutableListOf<Uri>()
+                    callback.onReceiveValue(null)
 
-                val intent = result.data
+                } else {
 
-                val clipData = intent?.clipData
+                    val selectedFiles =
+                        mutableListOf<Uri>()
 
-                if (clipData != null) {
+                    val resultIntent = result.data
 
-                    for (index in 0 until clipData.itemCount) {
+                    val clipData = resultIntent?.clipData
 
-                        val uri = clipData.getItemAt(index).uri
+                    if (clipData != null) {
 
-                        if (uri != null) {
+                        for (
+                            index in 0 until clipData.itemCount
+                        ) {
+
+                            val uri =
+                                clipData.getItemAt(index).uri
+
+                            if (uri != null) {
+
+                                selectedFiles.add(uri)
+
+                            }
+
+                        }
+
+                    } else {
+
+                        resultIntent?.data?.let { uri ->
 
                             selectedFiles.add(uri)
 
@@ -145,48 +180,34 @@ class MainActivity : AppCompatActivity() {
 
                     }
 
-                } else {
+                    val safeFiles = selectedFiles
+                        .distinct()
+                        .filter { uri ->
 
-                    intent?.data?.let { uri ->
+                            isSafeSelectedFile(uri)
 
-                        selectedFiles.add(uri)
+                        }
+                        .toTypedArray()
+
+                    if (safeFiles.isNotEmpty()) {
+
+                        callback.onReceiveValue(safeFiles)
+
+                    } else {
+
+                        callback.onReceiveValue(null)
+
+                        showToast(
+                            "Unable to select this file."
+                        )
 
                     }
 
                 }
-
-                val safeFiles = selectedFiles
-                    .distinct()
-                    .filter { uri ->
-
-                        isSafeSelectedFile(uri)
-
-                    }
-                    .toTypedArray()
-
-                if (safeFiles.isNotEmpty()) {
-
-                    callback.onReceiveValue(safeFiles)
-
-                } else {
-
-                    callback.onReceiveValue(null)
-
-                    showToast(
-                        getString(R.string.file_selection_error)
-                    )
-
-                }
-
-            } else {
-
-                callback.onReceiveValue(null)
 
             }
 
         }
-
-    }
 
 
     /*
@@ -201,10 +222,6 @@ class MainActivity : AppCompatActivity() {
 
         super.onCreate(savedInstanceState)
 
-        websiteUrl = getString(R.string.website_url)
-
-        lastPageUrl = websiteUrl
-
         configureWindow()
 
         createInterface()
@@ -218,15 +235,19 @@ class MainActivity : AppCompatActivity() {
             val savedUrl = savedInstanceState
                 .getString("last_page_url")
 
-            if (isTrustedUrl(savedUrl)) {
+            if (
+                savedUrl != null &&
+                isTrustedUrl(savedUrl)
+            ) {
 
-                lastPageUrl = savedUrl!!
+                lastPageUrl = savedUrl
+
+                currentPageUrl = savedUrl
 
             }
 
-            val restoredState = webView.restoreState(
-                savedInstanceState
-            )
+            val restoredState =
+                webView.restoreState(savedInstanceState)
 
             if (restoredState == null) {
 
@@ -236,15 +257,18 @@ class MainActivity : AppCompatActivity() {
 
                 val restoredUrl = webView.url
 
-                if (isTrustedUrl(restoredUrl)) {
+                if (
+                    restoredUrl != null &&
+                    isTrustedUrl(restoredUrl)
+                ) {
 
-                    lastPageUrl = restoredUrl!!
+                    lastPageUrl = restoredUrl
 
                     currentPageUrl = restoredUrl
 
                 } else {
 
-                    loadWebsite(websiteUrl)
+                    loadWebsite(WEBSITE_URL)
 
                 }
 
@@ -252,7 +276,7 @@ class MainActivity : AppCompatActivity() {
 
         } else {
 
-            loadWebsite(websiteUrl)
+            loadWebsite(WEBSITE_URL)
 
         }
 
@@ -277,7 +301,10 @@ class MainActivity : AppCompatActivity() {
 
         window.navigationBarColor = Color.TRANSPARENT
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (
+            Build.VERSION.SDK_INT >=
+            Build.VERSION_CODES.Q
+        ) {
 
             window.isStatusBarContrastEnforced = false
 
@@ -303,8 +330,11 @@ class MainActivity : AppCompatActivity() {
         rootLayout = FrameLayout(this).apply {
 
             layoutParams = FrameLayout.LayoutParams(
+
                 ViewGroup.LayoutParams.MATCH_PARENT,
+
                 ViewGroup.LayoutParams.MATCH_PARENT
+
             )
 
             setBackgroundColor(
@@ -316,8 +346,11 @@ class MainActivity : AppCompatActivity() {
         webView = WebView(this).apply {
 
             layoutParams = FrameLayout.LayoutParams(
+
                 ViewGroup.LayoutParams.MATCH_PARENT,
+
                 ViewGroup.LayoutParams.MATCH_PARENT
+
             )
 
             setBackgroundColor(
@@ -335,15 +368,23 @@ class MainActivity : AppCompatActivity() {
         rootLayout.addView(webView)
 
         progressBar = ProgressBar(
+
             this,
+
             null,
+
             android.R.attr.progressBarStyleHorizontal
+
         ).apply {
 
             layoutParams = FrameLayout.LayoutParams(
+
                 ViewGroup.LayoutParams.MATCH_PARENT,
+
                 dp(3),
+
                 Gravity.TOP
+
             )
 
             max = 100
@@ -361,9 +402,7 @@ class MainActivity : AppCompatActivity() {
 
             visibility = View.GONE
 
-            contentDescription = getString(
-                R.string.loading
-            )
+            contentDescription = "Loading CPOTIFY"
 
         }
 
@@ -382,20 +421,23 @@ class MainActivity : AppCompatActivity() {
 
     /*
     |--------------------------------------------------------------------------
-    | Safe Areas And Keyboard Insets
+    | System Bars And Keyboard Management
     |--------------------------------------------------------------------------
     */
 
     private fun configureWindowInsets() {
 
-        val controller = WindowCompat.getInsetsController(
-            window,
-            rootLayout
-        )
+        val controller =
+            WindowCompat.getInsetsController(
+                window,
+                rootLayout
+            )
 
-        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightStatusBars =
+            false
 
-        controller.isAppearanceLightNavigationBars = false
+        controller.isAppearanceLightNavigationBars =
+            false
 
         ViewCompat.setOnApplyWindowInsetsListener(
             rootLayout
@@ -434,7 +476,7 @@ class MainActivity : AppCompatActivity() {
 
     /*
     |--------------------------------------------------------------------------
-    | Native Connection Error Screen
+    | Native Connection Error Interface
     |--------------------------------------------------------------------------
     */
 
@@ -443,8 +485,11 @@ class MainActivity : AppCompatActivity() {
         errorScreen = ScrollView(this).apply {
 
             layoutParams = FrameLayout.LayoutParams(
+
                 ViewGroup.LayoutParams.MATCH_PARENT,
+
                 ViewGroup.LayoutParams.MATCH_PARENT
+
             )
 
             setBackgroundColor(
@@ -454,6 +499,8 @@ class MainActivity : AppCompatActivity() {
             isFillViewport = true
 
             isVerticalScrollBarEnabled = false
+
+            overScrollMode = View.OVER_SCROLL_NEVER
 
             visibility = View.GONE
 
@@ -466,15 +513,29 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
 
             setPadding(
+
                 dp(28),
+
                 dp(28),
+
                 dp(28),
+
                 dp(28)
+
             )
 
-            layoutParams = ScrollView.LayoutParams(
+            /*
+             * HF-001:
+             * Use FrameLayout.LayoutParams directly.
+             * Fixes unresolved LayoutParams reference.
+             */
+
+            layoutParams = FrameLayout.LayoutParams(
+
                 ViewGroup.LayoutParams.MATCH_PARENT,
+
                 ViewGroup.LayoutParams.WRAP_CONTENT
+
             )
 
         }
@@ -485,13 +546,14 @@ class MainActivity : AppCompatActivity() {
 
             scaleType = ImageView.ScaleType.FIT_CENTER
 
-            contentDescription = getString(
-                R.string.app_name
-            )
+            contentDescription = "CPOTIFY"
 
             layoutParams = LinearLayout.LayoutParams(
-                dp(88),
-                dp(88)
+
+                dp(92),
+
+                dp(92)
+
             ).apply {
 
                 bottomMargin = dp(24)
@@ -511,8 +573,11 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.WHITE)
 
             setTypeface(
+
                 Typeface.DEFAULT,
+
                 Typeface.BOLD
+
             )
 
         }
@@ -529,11 +594,20 @@ class MainActivity : AppCompatActivity() {
                 Color.parseColor(TEXT_SECONDARY)
             )
 
-            setLineSpacing(dp(3).toFloat(), 1f)
+            setLineSpacing(
+
+                dp(3).toFloat(),
+
+                1f
+
+            )
 
             layoutParams = LinearLayout.LayoutParams(
+
                 ViewGroup.LayoutParams.MATCH_PARENT,
+
                 ViewGroup.LayoutParams.WRAP_CONTENT
+
             ).apply {
 
                 topMargin = dp(12)
@@ -548,7 +622,7 @@ class MainActivity : AppCompatActivity() {
 
         retryButton = Button(this).apply {
 
-            text = getString(R.string.retry)
+            text = "Try again"
 
             textSize = 14f
 
@@ -559,8 +633,11 @@ class MainActivity : AppCompatActivity() {
             )
 
             setTypeface(
+
                 Typeface.DEFAULT,
+
                 Typeface.BOLD
+
             )
 
             background = GradientDrawable().apply {
@@ -574,8 +651,11 @@ class MainActivity : AppCompatActivity() {
             }
 
             layoutParams = LinearLayout.LayoutParams(
+
                 dp(180),
+
                 dp(48)
+
             )
 
             setOnClickListener {
@@ -603,7 +683,7 @@ class MainActivity : AppCompatActivity() {
 
     /*
     |--------------------------------------------------------------------------
-    | Secure WebView Configuration
+    | Secure WebView Settings
     |--------------------------------------------------------------------------
     */
 
@@ -611,7 +691,9 @@ class MainActivity : AppCompatActivity() {
     @Suppress("DEPRECATION")
     private fun configureWebView() {
 
-        with(webView.settings) {
+        WebView.setWebContentsDebuggingEnabled(false)
+
+        webView.settings.apply {
 
             javaScriptEnabled = true
 
@@ -632,7 +714,8 @@ class MainActivity : AppCompatActivity() {
 
             mediaPlaybackRequiresUserGesture = true
 
-            javaScriptCanOpenWindowsAutomatically = false
+            javaScriptCanOpenWindowsAutomatically =
+                false
 
             setSupportMultipleWindows(false)
 
@@ -653,20 +736,23 @@ class MainActivity : AppCompatActivity() {
             safeBrowsingEnabled = true
 
             userAgentString =
-                "$userAgentString CPOTIFYAndroid/1.1.0"
+                "$userAgentString CPOTIFYAndroid/$APP_VERSION"
 
         }
 
-        val cookies = CookieManager.getInstance()
+        CookieManager.getInstance().apply {
 
-        cookies.setAcceptCookie(true)
+            setAcceptCookie(true)
 
-        cookies.setAcceptThirdPartyCookies(
-            webView,
-            false
-        )
+            setAcceptThirdPartyCookies(
 
-        WebView.setWebContentsDebuggingEnabled(false)
+                webView,
+
+                false
+
+            )
+
+        }
 
         configureWebViewClient()
 
@@ -694,18 +780,30 @@ class MainActivity : AppCompatActivity() {
             val uri = Uri.parse(value)
 
             uri.scheme.equals(
+
                 "https",
+
                 ignoreCase = true
+
             ) &&
 
             uri.host.equals(
-                TRUSTED_HOST,
+
+                ALLOWED_HOST,
+
                 ignoreCase = true
+
             ) &&
 
             uri.userInfo == null &&
 
-            (uri.port == -1 || uri.port == 443)
+            (
+
+                uri.port == -1 ||
+
+                uri.port == 443
+
+            )
 
         } catch (_: Exception) {
 
@@ -718,7 +816,7 @@ class MainActivity : AppCompatActivity() {
 
     /*
     |--------------------------------------------------------------------------
-    | WebView Navigation And Security
+    | WebView Navigation Controller
     |--------------------------------------------------------------------------
     */
 
@@ -751,8 +849,11 @@ class MainActivity : AppCompatActivity() {
                 if (
 
                     request.url.scheme.equals(
+
                         "https",
+
                         ignoreCase = true
+
                     ) &&
 
                     request.hasGesture()
@@ -767,19 +868,32 @@ class MainActivity : AppCompatActivity() {
 
             }
 
+
+            /*
+            |--------------------------------------------------------------------------
+            | Page Loading Started
+            |--------------------------------------------------------------------------
+            */
+
             override fun onPageStarted(
 
                 view: WebView,
 
                 url: String?,
 
-                favicon: android.graphics.Bitmap?
+                favicon: Bitmap?
 
             ) {
 
                 cancelFileSelection()
 
-                if (!isTrustedUrl(url)) {
+                if (
+
+                    url == null ||
+
+                    !isTrustedUrl(url)
+
+                ) {
 
                     view.stopLoading()
 
@@ -791,7 +905,7 @@ class MainActivity : AppCompatActivity() {
 
                 }
 
-                currentPageUrl = url!!
+                currentPageUrl = url
 
                 lastPageUrl = url
 
@@ -806,6 +920,13 @@ class MainActivity : AppCompatActivity() {
                 progressBar.visibility = View.VISIBLE
 
             }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Page Loading Completed
+            |--------------------------------------------------------------------------
+            */
 
             override fun onPageFinished(
 
@@ -839,6 +960,13 @@ class MainActivity : AppCompatActivity() {
 
             }
 
+
+            /*
+            |--------------------------------------------------------------------------
+            | Website Connection Errors
+            |--------------------------------------------------------------------------
+            */
+
             override fun onReceivedError(
 
                 view: WebView,
@@ -862,6 +990,13 @@ class MainActivity : AppCompatActivity() {
                 }
 
             }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | HTTP Server Errors
+            |--------------------------------------------------------------------------
+            */
 
             override fun onReceivedHttpError(
 
@@ -889,6 +1024,13 @@ class MainActivity : AppCompatActivity() {
 
             }
 
+
+            /*
+            |--------------------------------------------------------------------------
+            | HTTPS Certificate Protection
+            |--------------------------------------------------------------------------
+            */
+
             override fun onReceivedSslError(
 
                 view: WebView,
@@ -910,12 +1052,21 @@ class MainActivity : AppCompatActivity() {
                 ) {
 
                     showConnectionError(
+
                         secureError = true
+
                     )
 
                 }
 
             }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | WebView Crash Recovery
+            |--------------------------------------------------------------------------
+            */
 
             override fun onRenderProcessGone(
 
@@ -937,13 +1088,12 @@ class MainActivity : AppCompatActivity() {
 
                 progressBar.visibility = View.GONE
 
-                errorTitle.text = getString(
-                    R.string.renderer_error
-                )
+                errorTitle.text =
+                    "CPOTIFY needs to restart"
 
-                errorDescription.text = getString(
-                    R.string.renderer_error_description
-                )
+                errorDescription.text =
+                    "The application could not continue " +
+                    "displaying this page."
 
                 errorScreen.visibility = View.VISIBLE
 
@@ -958,7 +1108,7 @@ class MainActivity : AppCompatActivity() {
 
     /*
     |--------------------------------------------------------------------------
-    | Chrome Client And Upload Integration
+    | Chrome Client And Music Uploads
     |--------------------------------------------------------------------------
     */
 
@@ -983,7 +1133,9 @@ class MainActivity : AppCompatActivity() {
                 progressBar.progress = newProgress
 
                 progressBar.visibility = if (
+
                     newProgress >= 100
+
                 ) {
 
                     View.GONE
@@ -995,6 +1147,13 @@ class MainActivity : AppCompatActivity() {
                 }
 
             }
+
+
+            /*
+            |--------------------------------------------------------------------------
+            | Native File Selection
+            |--------------------------------------------------------------------------
+            */
 
             override fun onShowFileChooser(
 
@@ -1027,11 +1186,29 @@ class MainActivity : AppCompatActivity() {
                 fileCallback = filePathCallback
 
                 val acceptedTypes = fileChooserParams
+
                     .acceptTypes
+
                     .orEmpty()
-                    .flatMap { it.split(",") }
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
+
+                    .flatMap { type ->
+
+                        type.split(",")
+
+                    }
+
+                    .map { type ->
+
+                        type.trim()
+
+                    }
+
+                    .filter { type ->
+
+                        type.isNotEmpty()
+
+                    }
+
                     .mapNotNull { type ->
 
                         if (type.startsWith(".")) {
@@ -1040,7 +1217,8 @@ class MainActivity : AppCompatActivity() {
                                 .getSingleton()
                                 .getMimeTypeFromExtension(
 
-                                    type.removePrefix(".")
+                                    type
+                                        .removePrefix(".")
                                         .lowercase()
 
                                 )
@@ -1056,17 +1234,24 @@ class MainActivity : AppCompatActivity() {
                         }
 
                     }
+
                     .distinct()
 
                 val pickerIntent = Intent(
+
                     Intent.ACTION_OPEN_DOCUMENT
+
                 ).apply {
 
                     addCategory(
                         Intent.CATEGORY_OPENABLE
                     )
 
-                    type = if (acceptedTypes.size == 1) {
+                    type = if (
+
+                        acceptedTypes.size == 1
+
+                    ) {
 
                         acceptedTypes.first()
 
@@ -1098,7 +1283,9 @@ class MainActivity : AppCompatActivity() {
                     )
 
                     addFlags(
+
                         Intent.FLAG_GRANT_READ_URI_PERMISSION
+
                     )
 
                 }
@@ -1118,9 +1305,7 @@ class MainActivity : AppCompatActivity() {
                     cancelFileSelection()
 
                     showToast(
-                        getString(
-                            R.string.file_selection_error
-                        )
+                        "Unable to open file picker."
                     )
 
                     true
@@ -1136,7 +1321,7 @@ class MainActivity : AppCompatActivity() {
 
     /*
     |--------------------------------------------------------------------------
-    | File Selection Security
+    | Selected File Security
     |--------------------------------------------------------------------------
     */
 
@@ -1149,20 +1334,25 @@ class MainActivity : AppCompatActivity() {
 
         }
 
-        val authority = uri.authority ?: return false
+        val authority = uri.authority
+
+            ?: return false
 
         return try {
 
             val provider = packageManager
                 .resolveContentProvider(
+
                     authority,
+
                     0
+
                 )
 
             if (
 
                 provider?.applicationInfo?.uid ==
-                    applicationInfo.uid
+                applicationInfo.uid
 
             ) {
 
@@ -1182,7 +1372,8 @@ class MainActivity : AppCompatActivity() {
 
             )
 
-            permission == PackageManager.PERMISSION_GRANTED
+            permission ==
+                PackageManager.PERMISSION_GRANTED
 
         } catch (_: Exception) {
 
@@ -1191,6 +1382,13 @@ class MainActivity : AppCompatActivity() {
         }
 
     }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | Cancel Pending File Selection
+    |--------------------------------------------------------------------------
+    */
 
     private fun cancelFileSelection() {
 
@@ -1205,7 +1403,7 @@ class MainActivity : AppCompatActivity() {
 
     /*
     |--------------------------------------------------------------------------
-    | Android Back Navigation
+    | Android Back Button Integration
     |--------------------------------------------------------------------------
     */
 
@@ -1228,6 +1426,13 @@ class MainActivity : AppCompatActivity() {
         )
 
     }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | Intelligent Application Back Navigation
+    |--------------------------------------------------------------------------
+    */
 
     private fun handleNativeBack() {
 
@@ -1264,10 +1469,15 @@ class MainActivity : AppCompatActivity() {
                         window.CPOTIFYMobilePlayer;
 
                     if (
+
                         player &&
+
                         typeof player.isOpen === 'function' &&
+
                         typeof player.close === 'function' &&
+
                         player.isOpen()
+
                     ) {
 
                         player.close();
@@ -1288,17 +1498,27 @@ class MainActivity : AppCompatActivity() {
 
                         const closeButton =
                             dialog.querySelector(
+
                                 '#closeUploadModal,' +
+
                                 '.metadata-close,' +
+
                                 '.artwork-close-button,' +
+
                                 '.cpotify-privacy-close,' +
+
                                 '.cpotify-library-dialog-close,' +
+
                                 '.cpotify-playlist-close'
+
                             );
 
                         if (
+
                             closeButton &&
+
                             !closeButton.disabled
+
                         ) {
 
                             closeButton.click();
@@ -1320,9 +1540,13 @@ class MainActivity : AppCompatActivity() {
                         );
 
                     if (
+
                         homeView &&
+
                         homeButton &&
+
                         homeView.getClientRects().length === 0
+
                     ) {
 
                         homeButton.click();
@@ -1364,9 +1588,22 @@ class MainActivity : AppCompatActivity() {
 
     }
 
+
+    /*
+    |--------------------------------------------------------------------------
+    | WebView History Navigation
+    |--------------------------------------------------------------------------
+    */
+
     private fun navigateBackOrMinimize() {
 
-        if (!rendererGone && webView.canGoBack()) {
+        if (
+
+            !rendererGone &&
+
+            webView.canGoBack()
+
+        ) {
 
             val history = webView.copyBackForwardList()
 
@@ -1374,8 +1611,8 @@ class MainActivity : AppCompatActivity() {
 
             if (previousIndex >= 0) {
 
-                val previousPage = history
-                    .getItemAtIndex(previousIndex)
+                val previousPage =
+                    history.getItemAtIndex(previousIndex)
 
                 if (isTrustedUrl(previousPage?.url)) {
 
@@ -1402,7 +1639,7 @@ class MainActivity : AppCompatActivity() {
 
     /*
     |--------------------------------------------------------------------------
-    | Website Loading
+    | Website Loading Engine
     |--------------------------------------------------------------------------
     */
 
@@ -1416,13 +1653,17 @@ class MainActivity : AppCompatActivity() {
 
         }
 
-        val destination = if (isTrustedUrl(value)) {
+        val destination = if (
+
+            isTrustedUrl(value)
+
+        ) {
 
             value
 
         } else {
 
-            websiteUrl
+            WEBSITE_URL
 
         }
 
@@ -1455,21 +1696,25 @@ class MainActivity : AppCompatActivity() {
 
     /*
     |--------------------------------------------------------------------------
-    | Connection Management
+    | Internet Connectivity Detection
     |--------------------------------------------------------------------------
     */
 
     private fun hasInternetConnection(): Boolean {
 
         val manager = getSystemService(
+
             CONNECTIVITY_SERVICE
+
         ) as ConnectivityManager
 
         val network = manager.activeNetwork
+
             ?: return false
 
         val capabilities = manager
             .getNetworkCapabilities(network)
+
             ?: return false
 
         return capabilities.hasCapability(
@@ -1479,6 +1724,13 @@ class MainActivity : AppCompatActivity() {
         )
 
     }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | Native Error Handling
+    |--------------------------------------------------------------------------
+    */
 
     private fun showConnectionError(
 
@@ -1502,37 +1754,34 @@ class MainActivity : AppCompatActivity() {
 
             secureError -> {
 
-                errorTitle.text = getString(
-                    R.string.secure_connection_error
-                )
+                errorTitle.text =
+                    "Secure connection unavailable"
 
-                errorDescription.text = getString(
-                    R.string.secure_connection_description
-                )
+                errorDescription.text =
+                    "A secure connection to CPOTIFY " +
+                    "could not be established."
 
             }
 
             !hasInternetConnection() -> {
 
-                errorTitle.text = getString(
-                    R.string.no_internet
-                )
+                errorTitle.text =
+                    "No internet connection"
 
-                errorDescription.text = getString(
-                    R.string.offline_description
-                )
+                errorDescription.text =
+                    "Check your internet connection " +
+                    "and try again."
 
             }
 
             else -> {
 
-                errorTitle.text = getString(
-                    R.string.connection_error
-                )
+                errorTitle.text =
+                    "Unable to connect"
 
-                errorDescription.text = getString(
-                    R.string.connection_error_description
-                )
+                errorDescription.text =
+                    "CPOTIFY is temporarily unavailable. " +
+                    "Please try again."
 
             }
 
@@ -1545,7 +1794,7 @@ class MainActivity : AppCompatActivity() {
 
     /*
     |--------------------------------------------------------------------------
-    | External Links
+    | External HTTPS Links
     |--------------------------------------------------------------------------
     */
 
@@ -1556,8 +1805,11 @@ class MainActivity : AppCompatActivity() {
             startActivity(
 
                 Intent(
+
                     Intent.ACTION_VIEW,
+
                     uri
+
                 )
 
             )
@@ -1565,7 +1817,7 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
 
             showToast(
-                getString(R.string.external_link_error)
+                "Unable to open this link."
             )
 
         }
@@ -1575,19 +1827,9 @@ class MainActivity : AppCompatActivity() {
 
     /*
     |--------------------------------------------------------------------------
-    | Utility Methods
+    | Native Toast Notifications
     |--------------------------------------------------------------------------
     */
-
-    private fun dp(value: Int): Int {
-
-        return (
-
-            value * resources.displayMetrics.density + 0.5f
-
-        ).toInt()
-
-    }
 
     private fun showToast(message: String) {
 
@@ -1606,7 +1848,26 @@ class MainActivity : AppCompatActivity() {
 
     /*
     |--------------------------------------------------------------------------
-    | Application Lifecycle
+    | Density Conversion
+    |--------------------------------------------------------------------------
+    */
+
+    private fun dp(value: Int): Int {
+
+        return (
+
+            value * resources.displayMetrics.density +
+
+            0.5f
+
+        ).toInt()
+
+    }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | Application Resume
     |--------------------------------------------------------------------------
     */
 
@@ -1614,7 +1875,13 @@ class MainActivity : AppCompatActivity() {
 
         super.onResume()
 
-        if (::webView.isInitialized && !rendererGone) {
+        if (
+
+            ::webView.isInitialized &&
+
+            !rendererGone
+
+        ) {
 
             webView.onResume()
 
@@ -1622,19 +1889,32 @@ class MainActivity : AppCompatActivity() {
 
     }
 
+
+    /*
+    |--------------------------------------------------------------------------
+    | Application Background State
+    |--------------------------------------------------------------------------
+    */
+
     override fun onPause() {
 
         CookieManager.getInstance().flush()
 
         /*
-         * Preserve the WebView playback lifecycle.
-         *
-         * Do not globally pause WebView timers here.
+         * Preserve existing WebView audio playback.
+         * Do not globally pause WebView timers.
          */
 
         super.onPause()
 
     }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | Application State Preservation
+    |--------------------------------------------------------------------------
+    */
 
     override fun onSaveInstanceState(outState: Bundle) {
 
@@ -1646,7 +1926,13 @@ class MainActivity : AppCompatActivity() {
 
         )
 
-        if (::webView.isInitialized && !rendererGone) {
+        if (
+
+            ::webView.isInitialized &&
+
+            !rendererGone
+
+        ) {
 
             webView.saveState(outState)
 
@@ -1656,15 +1942,31 @@ class MainActivity : AppCompatActivity() {
 
     }
 
+
+    /*
+    |--------------------------------------------------------------------------
+    | Application Resource Cleanup
+    |--------------------------------------------------------------------------
+    */
+
     override fun onDestroy() {
 
         cancelFileSelection()
 
-        if (::webView.isInitialized && !rendererGone) {
+        CookieManager.getInstance().flush()
+
+        if (
+
+            ::webView.isInitialized &&
+
+            !rendererGone
+
+        ) {
 
             webView.stopLoading()
 
             (webView.parent as? ViewGroup)
+
                 ?.removeView(webView)
 
             webView.destroy()
@@ -1679,6 +1981,7 @@ class MainActivity : AppCompatActivity() {
 
 /*
 |--------------------------------------------------------------------------
-| END OF CPOTIFY ANDROID NATIVE ENGINE
+| END OF CPOTIFY V1.2.1.9.1
+| Android Native Application Engine
 |--------------------------------------------------------------------------
 */
