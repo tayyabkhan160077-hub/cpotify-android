@@ -2,14 +2,68 @@
 
 <resources>
 
-    <string name="app_name">CPOTIFY</string>
+    <!-- Main application theme -->
 
-    <string name="website_url">https://cpotify.cu.ma/</string>
+    <style
+        name="Theme.CPOTIFY"
+        parent="Theme.AppCompat.DayNight.NoActionBar">
 
-    <string name="no_internet">No internet connection</string>
+        <item name="colorPrimary">#121212</item>
 
-    <string name="retry">Try again</string>
+        <item name="colorPrimaryDark">#121212</item>
 
-    <string name="loading">Loading CPOTIFY...</string>
+        <item name="colorAccent">#1ED760</item>
+
+        <item name="android:windowBackground">#121212</item>
+
+        <item name="android:statusBarColor">
+            @android:color/transparent
+        </item>
+
+        <item name="android:navigationBarColor">
+            @android:color/transparent
+        </item>
+
+        <item name="android:windowLightStatusBar">
+            false
+        </item>
+
+        <item name="android:windowLightNavigationBar">
+            false
+        </item>
+
+        <item name="android:windowActionModeOverlay">
+            true
+        </item>
+
+        <item name="android:windowNoTitle">
+            true
+        </item>
+
+        <item name="android:windowSoftInputMode">
+            adjustResize
+        </item>
+
+    </style>
+
+    <!-- Native startup screen -->
+
+    <style
+        name="Theme.CPOTIFY.Starting"
+        parent="Theme.SplashScreen">
+
+        <item name="windowSplashScreenBackground">
+            #121212
+        </item>
+
+        <item name="windowSplashScreenAnimatedIcon">
+            @drawable/ic_launcher
+        </item>
+
+        <item name="postSplashScreenTheme">
+            @style/Theme.CPOTIFY
+        </item>
+
+    </style>
 
 </resources>
