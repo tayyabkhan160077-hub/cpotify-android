@@ -7,16 +7,23 @@ import android.util.Log
 
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 
 import com.cpotify.app.MainActivity
+import com.cpotify.app.network.AuthenticatedDataSource
+import com.cpotify.app.network.SessionManager
+
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 
 @UnstableApi
 class MusicService : MediaSessionService() {
@@ -30,11 +37,16 @@ class MusicService : MediaSessionService() {
 
         private const val SESSION_ID =
             "CPOTIFY_NATIVE_PLAYBACK"
+
+        private const val MAX_QUEUE_SIZE =
+            1000
     }
 
-    private var player: ExoPlayer? = null
+    private var player:
+        ExoPlayer? = null
 
-    private var mediaSession: MediaSession? = null
+    private var mediaSession:
+        MediaSession? = null
 
     private val playerListener =
         object : Player.Listener {
@@ -53,7 +65,9 @@ class MusicService : MediaSessionService() {
                 playbackState: Int
             ) {
 
-                val state = when (playbackState) {
+                val state = when (
+                    playbackState
+                ) {
 
                     Player.STATE_IDLE ->
                         "IDLE"
@@ -77,14 +91,64 @@ class MusicService : MediaSessionService() {
                 )
             }
 
+            override fun onMediaItemTransition(
+
+                mediaItem: MediaItem?,
+
+                reason: Int
+
+            ) {
+
+                Log.d(
+                    TAG,
+                    "Native media item changed."
+                )
+            }
+
             override fun onPlayerError(
                 error: PlaybackException
             ) {
 
-                Log.e(
-                    TAG,
-                    "Playback error: ${error.errorCodeName}"
-                )
+                val authenticationFailed =
+                    containsAuthenticationError(
+                        error
+                    )
+
+                val securityFailed =
+                    containsSecurityError(
+                        error
+                    )
+
+                when {
+
+                    authenticationFailed -> {
+
+                        Log.w(
+                            TAG,
+                            "Music authentication failed."
+                        )
+
+                        player?.pause()
+                    }
+
+                    securityFailed -> {
+
+                        Log.w(
+                            TAG,
+                            "Unsafe music request rejected."
+                        )
+
+                        player?.pause()
+                    }
+
+                    else -> {
+
+                        Log.e(
+                            TAG,
+                            "Playback error: ${error.errorCodeName}"
+                        )
+                    }
+                }
             }
         }
 
@@ -98,13 +162,14 @@ class MusicService : MediaSessionService() {
 
         Log.d(
             TAG,
-            "Native music service initialized."
+            "Authenticated native music service initialized."
         )
     }
 
     private fun initializePlayer() {
 
         if (player != null) {
+
             return
         }
 
@@ -121,10 +186,25 @@ class MusicService : MediaSessionService() {
 
                 .build()
 
+        val dataSourceFactory =
+            AuthenticatedDataSource
+                .createFactory()
+
+        val mediaSourceFactory =
+            DefaultMediaSourceFactory(
+                dataSourceFactory
+            )
+
         player = ExoPlayer.Builder(this)
 
+            .setMediaSourceFactory(
+                mediaSourceFactory
+            )
+
             .setAudioAttributes(
+
                 audioAttributes,
+
                 true
             )
 
@@ -158,15 +238,20 @@ class MusicService : MediaSessionService() {
     private fun initializeMediaSession() {
 
         if (mediaSession != null) {
+
             return
         }
 
-        val activePlayer = player ?: return
+        val activePlayer =
+            player ?: return
 
         val activityIntent =
             Intent(
+
                 this,
+
                 MainActivity::class.java
+
             ).apply {
 
                 flags =
@@ -189,7 +274,9 @@ class MusicService : MediaSessionService() {
 
         mediaSession =
             MediaSession.Builder(
+
                 this,
+
                 activePlayer
             )
 
@@ -208,6 +295,20 @@ class MusicService : MediaSessionService() {
                 .build()
     }
 
+    private fun isOwnController(
+
+        controller:
+            MediaSession.ControllerInfo
+
+    ): Boolean {
+
+        return controller.uid ==
+            applicationInfo.uid &&
+
+            controller.packageName ==
+                packageName
+    }
+
     private val sessionCallback =
         object : MediaSession.Callback {
 
@@ -220,18 +321,14 @@ class MusicService : MediaSessionService() {
 
             ): MediaSession.ConnectionResult {
 
-                val isOwnApplication =
-                    controller.uid ==
-                        applicationInfo.uid &&
-                    controller.packageName ==
-                        packageName
-
-                val isTrustedController =
-                    controller.isTrusted
+                val ownController =
+                    isOwnController(
+                        controller
+                    )
 
                 if (
-                    !isOwnApplication &&
-                    !isTrustedController
+                    !ownController &&
+                    !controller.isTrusted
                 ) {
 
                     return MediaSession
@@ -239,10 +336,12 @@ class MusicService : MediaSessionService() {
                         .reject()
                 }
 
-                if (isOwnApplication) {
+                if (ownController) {
 
                     return super.onConnect(
+
                         session,
+
                         controller
                     )
                 }
@@ -267,7 +366,9 @@ class MusicService : MediaSessionService() {
 
                 return MediaSession
                     .ConnectionResult
-                    .AcceptedResultBuilder(session)
+                    .AcceptedResultBuilder(
+                        session
+                    )
 
                     .setAvailablePlayerCommands(
                         playbackCommands
@@ -275,7 +376,184 @@ class MusicService : MediaSessionService() {
 
                     .build()
             }
+
+            override fun onAddMediaItems(
+
+                mediaSession: MediaSession,
+
+                controller:
+                    MediaSession.ControllerInfo,
+
+                mediaItems: List<MediaItem>
+
+            ): ListenableFuture<List<MediaItem>> {
+
+                if (!isOwnController(controller)) {
+
+                    return Futures.immediateFailedFuture(
+
+                        java.lang.SecurityException(
+                            "Media item modification denied."
+                        )
+                    )
+                }
+
+                if (
+                    mediaItems.size >
+                        MAX_QUEUE_SIZE
+                ) {
+
+                    return Futures.immediateFailedFuture(
+
+                        IllegalArgumentException(
+                            "Music queue limit exceeded."
+                        )
+                    )
+                }
+
+                return try {
+
+                    val resolvedItems =
+                        mediaItems.map { item ->
+
+                            resolveMediaItem(
+                                item
+                            )
+                        }
+
+                    Futures.immediateFuture(
+                        resolvedItems
+                    )
+
+                } catch (error: Exception) {
+
+                    Futures.immediateFailedFuture(
+                        error
+                    )
+                }
+            }
         }
+
+    private fun resolveMediaItem(
+
+        item: MediaItem
+
+    ): MediaItem {
+
+        val songId =
+            item.mediaId
+
+        require(
+
+            SessionManager.isValidSongId(
+                songId
+            )
+
+        ) {
+
+            "Invalid CPOTIFY song ID."
+        }
+
+        val songJson =
+            MediaItemFactory.toJson(
+                item
+            )
+
+        val song =
+            MediaItemFactory.fromJson(
+                songJson
+            )
+
+                ?: throw IllegalArgumentException(
+                    "Invalid music metadata."
+                )
+
+        return MediaItemFactory.create(
+            song
+        )
+    }
+
+    private fun containsAuthenticationError(
+
+        error: Throwable
+
+    ): Boolean {
+
+        var cause: Throwable? =
+            error
+
+        var depth = 0
+
+        while (
+            cause != null &&
+            depth < 20
+        ) {
+
+            if (
+                cause is
+                    AuthenticatedDataSource
+                        .AuthenticationException
+            ) {
+
+                return true
+            }
+
+            val nextCause =
+                cause.cause
+
+            if (nextCause === cause) {
+
+                break
+            }
+
+            cause = nextCause
+
+            depth++
+        }
+
+        return false
+    }
+
+    private fun containsSecurityError(
+
+        error: Throwable
+
+    ): Boolean {
+
+        var cause: Throwable? =
+            error
+
+        var depth = 0
+
+        while (
+            cause != null &&
+            depth < 20
+        ) {
+
+            if (
+                cause is
+                    AuthenticatedDataSource
+                        .SecurityException
+            ) {
+
+                return true
+            }
+
+            val nextCause =
+                cause.cause
+
+            if (nextCause === cause) {
+
+                break
+            }
+
+            cause = nextCause
+
+            depth++
+        }
+
+        return false
+    }
 
     override fun onGetSession(
 
@@ -288,17 +566,24 @@ class MusicService : MediaSessionService() {
     }
 
     override fun onTaskRemoved(
+
         rootIntent: Intent?
+
     ) {
 
-        val activePlayer = player
+        val activePlayer =
+            player
 
         val shouldContinuePlayback =
             activePlayer != null &&
+
                 activePlayer.playWhenReady &&
+
                 activePlayer.mediaItemCount > 0 &&
+
                 activePlayer.playbackState !=
                     Player.STATE_ENDED &&
+
                 activePlayer.playbackState !=
                     Player.STATE_IDLE
 
@@ -314,7 +599,7 @@ class MusicService : MediaSessionService() {
 
         Log.d(
             TAG,
-            "Releasing native music service."
+            "Releasing authenticated music service."
         )
 
         mediaSession?.release()
