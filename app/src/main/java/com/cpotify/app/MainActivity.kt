@@ -1,5 +1,7 @@
+
 package com.cpotify.app
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -42,20 +44,37 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 
+import androidx.media3.common.util.UnstableApi
+
+import com.cpotify.app.bridge.PlayerBridge
+import com.cpotify.app.network.SessionManager
+import com.cpotify.app.playback.PlaybackManager
+
+@UnstableApi
 class MainActivity : AppCompatActivity() {
 
     companion object {
-        private const val WEBSITE_URL = "https://cpotify.cu.ma/"
-        private const val ALLOWED_HOST = "cpotify.cu.ma"
-        private const val APP_VERSION = "1.1.1"
-        private const val APP_BACKGROUND = "#121212"
-        private const val APP_ACCENT = "#1ED760"
-        private const val TEXT_SECONDARY = "#A7A7A7"
+
+        private const val WEBSITE_URL =
+            "https://cpotify.cu.ma/"
+
+        private const val APP_VERSION =
+            "2.0.1"
+
+        private const val APP_BACKGROUND =
+            "#121212"
+
+        private const val APP_ACCENT =
+            "#1ED760"
+
+        private const val TEXT_SECONDARY =
+            "#A7A7A7"
     }
 
     private lateinit var rootLayout: FrameLayout
@@ -66,27 +85,55 @@ class MainActivity : AppCompatActivity() {
     private lateinit var errorDescription: TextView
     private lateinit var retryButton: Button
 
-    private lateinit var nativeMediaSession: NativeMediaSessionEngine
+    private lateinit var playbackManager:
+        PlaybackManager
+
+    private lateinit var playerBridge:
+        PlayerBridge
+
+    private var nativeBridgeAvailable = false
 
     private var lastPageUrl = WEBSITE_URL
+
     private var currentPageUrl = WEBSITE_URL
 
     private var pageFailed = false
+
     private var pageLoading = true
+
     private var rendererGone = false
+
     private var backHandling = false
+
     private var fileChooserActive = false
 
-    private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingPlaybackReset = false
+
+    private var fileCallback:
+        ValueCallback<Array<Uri>>? = null
+
+    private val notificationPermissionLauncher =
+        registerForActivityResult(
+
+            ActivityResultContracts.RequestPermission()
+
+        ) {
+
+            // Media session playback does not depend
+            // on ordinary notification permission.
+        }
 
     private val filePicker =
         registerForActivityResult(
+
             ActivityResultContracts.StartActivityForResult()
+
         ) { result ->
 
             fileChooserActive = false
 
             val callback = fileCallback
+
             fileCallback = null
 
             if (callback != null) {
@@ -94,199 +141,420 @@ class MainActivity : AppCompatActivity() {
                 if (
                     result.resultCode != RESULT_OK ||
                     rendererGone ||
+                    pageFailed ||
                     !isTrustedUrl(webView.url)
                 ) {
+
                     callback.onReceiveValue(null)
+
                 } else {
 
-                    val selectedFiles = mutableListOf<Uri>()
-                    val resultIntent = result.data
-                    val clipData = resultIntent?.clipData
+                    val selectedFiles =
+                        mutableListOf<Uri>()
+
+                    val resultIntent =
+                        result.data
+
+                    val clipData =
+                        resultIntent?.clipData
 
                     if (clipData != null) {
-                        for (index in 0 until clipData.itemCount) {
-                            val uri = clipData.getItemAt(index).uri
+
+                        for (
+                            index in 0 until
+                                clipData.itemCount
+                        ) {
+
+                            val uri =
+                                clipData
+                                    .getItemAt(index)
+                                    .uri
 
                             if (uri != null) {
+
                                 selectedFiles.add(uri)
                             }
                         }
+
                     } else {
-                        resultIntent?.data?.let { uri ->
-                            selectedFiles.add(uri)
+
+                        resultIntent?.data?.let {
+
+                            selectedFiles.add(it)
                         }
                     }
 
-                    val safeFiles = selectedFiles
-                        .distinct()
-                        .filter { uri ->
-                            isSafeSelectedFile(uri)
-                        }
-                        .toTypedArray()
+                    val safeFiles =
+                        selectedFiles
+
+                            .distinct()
+
+                            .filter {
+
+                                isSafeSelectedFile(it)
+                            }
+
+                            .toTypedArray()
 
                     if (safeFiles.isNotEmpty()) {
-                        callback.onReceiveValue(safeFiles)
+
+                        callback.onReceiveValue(
+                            safeFiles
+                        )
+
                     } else {
+
                         callback.onReceiveValue(null)
-                        showToast("Unable to select this file.")
+
+                        showToast(
+                            "Unable to select this file."
+                        )
                     }
                 }
             }
         }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
+    override fun onCreate(
+        savedInstanceState: Bundle?
+    ) {
 
         installSplashScreen()
 
         super.onCreate(savedInstanceState)
 
         configureWindow()
+
         createInterface()
+
         configureWebView()
+
         configureBackNavigation()
 
-        nativeMediaSession = NativeMediaSessionEngine(
-            this,
-            webView
-        ) {
-            !rendererGone &&
-            !pageFailed &&
-            !pageLoading &&
-            !isDestroyed
-        }
+        initializeNativePlayback()
 
-        nativeMediaSession.start()
+        restoreWebsite(savedInstanceState)
+    }
 
-        if (savedInstanceState != null) {
+    private fun initializeNativePlayback() {
 
-            val savedUrl =
-                savedInstanceState.getString("last_page_url")
+        playbackManager =
+            PlaybackManager(
+                applicationContext
+            )
+
+        playbackManager.setConnectionListener {
+
+            connected ->
 
             if (
-                savedUrl != null &&
-                isTrustedUrl(savedUrl)
+                connected &&
+                pendingPlaybackReset
             ) {
-                lastPageUrl = savedUrl
-                currentPageUrl = savedUrl
+
+                pendingPlaybackReset =
+                    !playbackManager.resetPlayback()
+            }
+        }
+
+        playerBridge =
+            PlayerBridge(
+
+                webView,
+
+                playbackManager
+
+            ) {
+
+                !rendererGone &&
+                    !pageFailed &&
+                    !isDestroyed &&
+                    !isFinishing &&
+                    !pendingPlaybackReset &&
+                    !isAuthenticationPage(
+                        webView.url
+                    )
             }
 
-            val restoredState =
-                webView.restoreState(savedInstanceState)
+        nativeBridgeAvailable =
+            playerBridge.install()
+    }
 
-            if (restoredState == null) {
+    private fun restoreWebsite(
+        savedInstanceState: Bundle?
+    ) {
 
-                loadWebsite(lastPageUrl)
+        if (savedInstanceState == null) {
 
-            } else {
+            loadWebsite(WEBSITE_URL)
 
-                val restoredUrl = webView.url
+            return
+        }
 
-                if (
-                    restoredUrl != null &&
-                    isTrustedUrl(restoredUrl)
-                ) {
-                    lastPageUrl = restoredUrl
-                    currentPageUrl = restoredUrl
-                    pageLoading = false
-                } else {
-                    loadWebsite(WEBSITE_URL)
-                }
+        val savedUrl =
+            savedInstanceState.getString(
+                "last_page_url"
+            )
+
+        if (isTrustedUrl(savedUrl)) {
+
+            lastPageUrl =
+                savedUrl ?: WEBSITE_URL
+
+            currentPageUrl =
+                lastPageUrl
+        }
+
+        val restoredState =
+            webView.restoreState(
+                savedInstanceState
+            )
+
+        if (restoredState == null) {
+
+            loadWebsite(lastPageUrl)
+
+            return
+        }
+
+        val restoredUrl =
+            webView.url
+
+        if (
+            restoredUrl != null &&
+            isTrustedUrl(restoredUrl)
+        ) {
+
+            lastPageUrl =
+                restoredUrl
+
+            currentPageUrl =
+                restoredUrl
+
+            pageLoading = false
+
+            if (
+                isAuthenticationPage(
+                    restoredUrl
+                )
+            ) {
+
+                resetNativePlayback()
             }
 
         } else {
+
             loadWebsite(WEBSITE_URL)
         }
+    }
+
+    private fun requestNotificationPermission() {
+
+        if (
+            Build.VERSION.SDK_INT <
+                Build.VERSION_CODES.TIRAMISU
+        ) {
+
+            return
+        }
+
+        val granted =
+            ContextCompat.checkSelfPermission(
+
+                this,
+
+                Manifest.permission.POST_NOTIFICATIONS
+
+            ) == PackageManager.PERMISSION_GRANTED
+
+        if (granted) {
+
+            return
+        }
+
+        val preferences =
+            getSharedPreferences(
+
+                "cpotify_android_preferences",
+
+                MODE_PRIVATE
+            )
+
+        if (
+            preferences.getBoolean(
+
+                "notification_permission_requested",
+
+                false
+            )
+        ) {
+
+            return
+        }
+
+        preferences.edit()
+
+            .putBoolean(
+
+                "notification_permission_requested",
+
+                true
+            )
+
+            .apply()
+
+        notificationPermissionLauncher.launch(
+
+            Manifest.permission.POST_NOTIFICATIONS
+        )
     }
 
     @Suppress("DEPRECATION")
     private fun configureWindow() {
 
         WindowCompat.setDecorFitsSystemWindows(
+
             window,
+
             false
         )
 
-        window.statusBarColor = Color.TRANSPARENT
-        window.navigationBarColor = Color.TRANSPARENT
+        window.statusBarColor =
+            Color.TRANSPARENT
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        window.navigationBarColor =
+            Color.TRANSPARENT
 
-            window.isStatusBarContrastEnforced = false
-            window.isNavigationBarContrastEnforced = false
+        if (
+            Build.VERSION.SDK_INT >=
+                Build.VERSION_CODES.Q
+        ) {
+
+            window.isStatusBarContrastEnforced =
+                false
+
+            window.isNavigationBarContrastEnforced =
+                false
         }
 
         window.decorView.setBackgroundColor(
-            Color.parseColor(APP_BACKGROUND)
+
+            Color.parseColor(
+                APP_BACKGROUND
+            )
         )
     }
 
     private fun createInterface() {
 
-        rootLayout = FrameLayout(this).apply {
+        rootLayout =
+            FrameLayout(this).apply {
 
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
+                layoutParams =
+                    FrameLayout.LayoutParams(
 
-            setBackgroundColor(
-                Color.parseColor(APP_BACKGROUND)
-            )
-        }
+                        ViewGroup.LayoutParams.MATCH_PARENT,
 
-        webView = WebView(this).apply {
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
 
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
+                setBackgroundColor(
 
-            setBackgroundColor(
-                Color.parseColor(APP_BACKGROUND)
-            )
+                    Color.parseColor(
+                        APP_BACKGROUND
+                    )
+                )
+            }
 
-            isVerticalScrollBarEnabled = false
-            isHorizontalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-        }
+        webView =
+            WebView(this).apply {
+
+                layoutParams =
+                    FrameLayout.LayoutParams(
+
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+
+                setBackgroundColor(
+
+                    Color.parseColor(
+                        APP_BACKGROUND
+                    )
+                )
+
+                isVerticalScrollBarEnabled =
+                    false
+
+                isHorizontalScrollBarEnabled =
+                    false
+
+                overScrollMode =
+                    View.OVER_SCROLL_NEVER
+            }
 
         rootLayout.addView(webView)
 
-        progressBar = ProgressBar(
-            this,
-            null,
-            android.R.attr.progressBarStyleHorizontal
-        ).apply {
+        progressBar =
+            ProgressBar(
 
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(3),
-                Gravity.TOP
-            )
+                this,
 
-            max = 100
-            progress = 0
+                null,
 
-            progressTintList = ColorStateList.valueOf(
-                Color.parseColor(APP_ACCENT)
-            )
+                android.R.attr.progressBarStyleHorizontal
 
-            progressBackgroundTintList =
-                ColorStateList.valueOf(
-                    Color.parseColor(APP_BACKGROUND)
-                )
+            ).apply {
 
-            visibility = View.GONE
-            contentDescription = "Loading CPOTIFY"
-        }
+                layoutParams =
+                    FrameLayout.LayoutParams(
 
-        rootLayout.addView(progressBar)
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+
+                        dp(3),
+
+                        Gravity.TOP
+                    )
+
+                max = 100
+
+                progress = 0
+
+                progressTintList =
+                    ColorStateList.valueOf(
+
+                        Color.parseColor(
+                            APP_ACCENT
+                        )
+                    )
+
+                progressBackgroundTintList =
+                    ColorStateList.valueOf(
+
+                        Color.parseColor(
+                            APP_BACKGROUND
+                        )
+                    )
+
+                visibility = View.GONE
+
+                contentDescription =
+                    "Loading CPOTIFY"
+            }
+
+        rootLayout.addView(
+            progressBar
+        )
 
         createErrorScreen()
 
-        rootLayout.addView(errorScreen)
+        rootLayout.addView(
+            errorScreen
+        )
 
-        setContentView(rootLayout)
+        setContentView(
+            rootLayout
+        )
 
         configureWindowInsets()
     }
@@ -295,211 +563,332 @@ class MainActivity : AppCompatActivity() {
 
         val controller =
             WindowCompat.getInsetsController(
+
                 window,
+
                 rootLayout
             )
 
-        controller.isAppearanceLightStatusBars = false
-        controller.isAppearanceLightNavigationBars = false
+        controller.isAppearanceLightStatusBars =
+            false
+
+        controller.isAppearanceLightNavigationBars =
+            false
 
         ViewCompat.setOnApplyWindowInsetsListener(
+
             rootLayout
+
         ) { view, windowInsets ->
 
-            val insets = windowInsets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or
-                WindowInsetsCompat.Type.displayCutout() or
-                WindowInsetsCompat.Type.ime()
-            )
+            val insets =
+                windowInsets.getInsets(
+
+                    WindowInsetsCompat.Type.systemBars() or
+
+                    WindowInsetsCompat.Type.displayCutout() or
+
+                    WindowInsetsCompat.Type.ime()
+                )
 
             view.setPadding(
+
                 insets.left,
+
                 insets.top,
+
                 insets.right,
+
                 insets.bottom
             )
 
             WindowInsetsCompat.CONSUMED
         }
 
-        ViewCompat.requestApplyInsets(rootLayout)
+        ViewCompat.requestApplyInsets(
+            rootLayout
+        )
     }
 
     private fun createErrorScreen() {
 
-        errorScreen = ScrollView(this).apply {
+        errorScreen =
+            ScrollView(this).apply {
 
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
+                layoutParams =
+                    FrameLayout.LayoutParams(
 
-            setBackgroundColor(
-                Color.parseColor(APP_BACKGROUND)
-            )
+                        ViewGroup.LayoutParams.MATCH_PARENT,
 
-            isFillViewport = true
-            isVerticalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_NEVER
-            visibility = View.GONE
-        }
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
 
-        val container = LinearLayout(this).apply {
+                setBackgroundColor(
 
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
+                    Color.parseColor(
+                        APP_BACKGROUND
+                    )
+                )
 
-            setPadding(
-                dp(28),
-                dp(28),
-                dp(28),
-                dp(28)
-            )
+                isFillViewport = true
 
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
+                isVerticalScrollBarEnabled =
+                    false
 
-        val logo = ImageView(this).apply {
+                overScrollMode =
+                    View.OVER_SCROLL_NEVER
 
-            setImageResource(R.drawable.ic_launcher)
-
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            contentDescription = "CPOTIFY"
-
-            layoutParams = LinearLayout.LayoutParams(
-                dp(92),
-                dp(92)
-            ).apply {
-                bottomMargin = dp(24)
+                visibility =
+                    View.GONE
             }
-        }
+
+        val container =
+            LinearLayout(this).apply {
+
+                orientation =
+                    LinearLayout.VERTICAL
+
+                gravity =
+                    Gravity.CENTER
+
+                setPadding(
+
+                    dp(28),
+
+                    dp(28),
+
+                    dp(28),
+
+                    dp(28)
+                )
+
+                layoutParams =
+                    FrameLayout.LayoutParams(
+
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+            }
+
+        val logo =
+            ImageView(this).apply {
+
+                setImageResource(
+                    R.drawable.ic_launcher
+                )
+
+                scaleType =
+                    ImageView.ScaleType.FIT_CENTER
+
+                contentDescription =
+                    "CPOTIFY"
+
+                layoutParams =
+                    LinearLayout.LayoutParams(
+
+                        dp(92),
+
+                        dp(92)
+
+                    ).apply {
+
+                        bottomMargin =
+                            dp(24)
+                    }
+            }
 
         container.addView(logo)
 
-        errorTitle = TextView(this).apply {
+        errorTitle =
+            TextView(this).apply {
 
-            textSize = 23f
-            gravity = Gravity.CENTER
+                textSize = 23f
 
-            setTextColor(Color.WHITE)
+                gravity =
+                    Gravity.CENTER
 
-            setTypeface(
-                Typeface.DEFAULT,
-                Typeface.BOLD
-            )
-        }
-
-        container.addView(errorTitle)
-
-        errorDescription = TextView(this).apply {
-
-            textSize = 14f
-            gravity = Gravity.CENTER
-
-            setTextColor(
-                Color.parseColor(TEXT_SECONDARY)
-            )
-
-            setLineSpacing(
-                dp(3).toFloat(),
-                1f
-            )
-
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-
-                topMargin = dp(12)
-                bottomMargin = dp(28)
-            }
-        }
-
-        container.addView(errorDescription)
-
-        retryButton = Button(this).apply {
-
-            text = "Try again"
-            textSize = 14f
-            isAllCaps = false
-
-            setTextColor(
-                Color.parseColor("#07170D")
-            )
-
-            setTypeface(
-                Typeface.DEFAULT,
-                Typeface.BOLD
-            )
-
-            background = GradientDrawable().apply {
-
-                setColor(
-                    Color.parseColor(APP_ACCENT)
+                setTextColor(
+                    Color.WHITE
                 )
 
-                cornerRadius = dp(24).toFloat()
+                setTypeface(
+
+                    Typeface.DEFAULT,
+
+                    Typeface.BOLD
+                )
             }
 
-            layoutParams = LinearLayout.LayoutParams(
-                dp(180),
-                dp(48)
-            )
+        container.addView(
+            errorTitle
+        )
 
-            setOnClickListener {
+        errorDescription =
+            TextView(this).apply {
 
-                if (rendererGone) {
-                    recreate()
-                } else {
-                    loadWebsite(lastPageUrl)
+                textSize = 14f
+
+                gravity =
+                    Gravity.CENTER
+
+                setTextColor(
+
+                    Color.parseColor(
+                        TEXT_SECONDARY
+                    )
+                )
+
+                setLineSpacing(
+
+                    dp(3).toFloat(),
+
+                    1f
+                )
+
+                layoutParams =
+                    LinearLayout.LayoutParams(
+
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+
+                    ).apply {
+
+                        topMargin =
+                            dp(12)
+
+                        bottomMargin =
+                            dp(28)
+                    }
+            }
+
+        container.addView(
+            errorDescription
+        )
+
+        retryButton =
+            Button(this).apply {
+
+                text = "Try again"
+
+                textSize = 14f
+
+                isAllCaps = false
+
+                setTextColor(
+
+                    Color.parseColor(
+                        "#07170D"
+                    )
+                )
+
+                setTypeface(
+
+                    Typeface.DEFAULT,
+
+                    Typeface.BOLD
+                )
+
+                background =
+                    GradientDrawable().apply {
+
+                        setColor(
+
+                            Color.parseColor(
+                                APP_ACCENT
+                            )
+                        )
+
+                        cornerRadius =
+                            dp(24).toFloat()
+                    }
+
+                layoutParams =
+                    LinearLayout.LayoutParams(
+
+                        dp(180),
+
+                        dp(48)
+                    )
+
+                setOnClickListener {
+
+                    if (rendererGone) {
+
+                        recreate()
+
+                    } else {
+
+                        loadWebsite(
+                            lastPageUrl
+                        )
+                    }
                 }
             }
-        }
 
-        container.addView(retryButton)
+        container.addView(
+            retryButton
+        )
 
-        errorScreen.addView(container)
+        errorScreen.addView(
+            container
+        )
     }
 
     @SuppressLint("SetJavaScriptEnabled")
     @Suppress("DEPRECATION")
     private fun configureWebView() {
 
-        WebView.setWebContentsDebuggingEnabled(false)
+        WebView.setWebContentsDebuggingEnabled(
+            false
+        )
 
         webView.settings.apply {
 
             javaScriptEnabled = true
+
             domStorageEnabled = true
+
             databaseEnabled = true
 
             allowFileAccess = false
+
             allowContentAccess = true
 
             allowFileAccessFromFileURLs = false
+
             allowUniversalAccessFromFileURLs = false
 
             mixedContentMode =
                 WebSettings.MIXED_CONTENT_NEVER_ALLOW
 
-            mediaPlaybackRequiresUserGesture = true
+            mediaPlaybackRequiresUserGesture =
+                true
 
-            javaScriptCanOpenWindowsAutomatically = false
+            javaScriptCanOpenWindowsAutomatically =
+                false
 
-            setSupportMultipleWindows(false)
-            setSupportZoom(false)
+            setSupportMultipleWindows(
+                false
+            )
+
+            setSupportZoom(
+                false
+            )
 
             builtInZoomControls = false
+
             displayZoomControls = false
 
             useWideViewPort = true
+
             loadWithOverviewMode = true
 
             textZoom = 100
-            cacheMode = WebSettings.LOAD_DEFAULT
+
+            cacheMode =
+                WebSettings.LOAD_DEFAULT
 
             safeBrowsingEnabled = true
 
@@ -509,432 +898,698 @@ class MainActivity : AppCompatActivity() {
 
         CookieManager.getInstance().apply {
 
-            setAcceptCookie(true)
+            setAcceptCookie(
+                true
+            )
 
             setAcceptThirdPartyCookies(
+
                 webView,
+
                 false
             )
         }
 
         configureWebViewClient()
+
         configureChromeClient()
     }
 
-    private fun isTrustedUrl(value: String?): Boolean {
+    private fun isTrustedUrl(
+        value: String?
+    ): Boolean {
 
-        if (value.isNullOrBlank()) {
+        return !value.isNullOrBlank() &&
+
+            SessionManager.isTrustedUrl(
+                value
+            )
+    }
+
+    private fun isAuthenticationPage(
+        value: String?
+    ): Boolean {
+
+        if (
+            value.isNullOrBlank() ||
+            !isTrustedUrl(value)
+        ) {
+
             return false
         }
 
         return try {
 
-            val uri = Uri.parse(value)
+            val path =
+                Uri.parse(value)
+                    .path
+                    ?.trimEnd('/')
+                    ?.lowercase(
+                        java.util.Locale.ROOT
+                    )
 
-            uri.scheme.equals(
-                "https",
-                ignoreCase = true
-            ) &&
+            path in setOf(
 
-            uri.host.equals(
-                ALLOWED_HOST,
-                ignoreCase = true
-            ) &&
+                "/login.php",
 
-            uri.userInfo == null &&
+                "/logout.php",
 
-            (
-                uri.port == -1 ||
-                uri.port == 443
+                "/register.php",
+
+                "/login",
+
+                "/logout",
+
+                "/register"
             )
 
         } catch (_: Exception) {
+
             false
         }
     }
 
-    private fun clearNativeMediaSession() {
+    private fun resetNativePlayback() {
 
-        if (::nativeMediaSession.isInitialized) {
-            nativeMediaSession.clear()
+        if (
+            !::playbackManager.isInitialized
+        ) {
+
+            return
+        }
+
+        pendingPlaybackReset = true
+
+        if (
+            playbackManager.isConnected()
+        ) {
+
+            pendingPlaybackReset =
+                !playbackManager.resetPlayback()
+
+        } else {
+
+            playbackManager.connect()
         }
     }
 
-    private fun releaseNativeMediaSession() {
+    private fun clearNativeBridge() {
 
-        if (::nativeMediaSession.isInitialized) {
-            nativeMediaSession.release()
+        if (
+            ::playerBridge.isInitialized
+        ) {
+
+            playerBridge.clearPage()
+        }
+    }
+
+    private fun releaseNativeBridge() {
+
+        if (
+            ::playerBridge.isInitialized
+        ) {
+
+            playerBridge.release()
+        }
+
+        nativeBridgeAvailable = false
+    }
+
+    private fun releasePlaybackController() {
+
+        if (
+            ::playbackManager.isInitialized
+        ) {
+
+            playbackManager.release()
         }
     }
 
     private fun configureWebViewClient() {
 
-        webView.webViewClient = object : WebViewClient() {
+        webView.webViewClient =
+            object : WebViewClient() {
 
-            override fun shouldOverrideUrlLoading(
-                view: WebView,
-                request: WebResourceRequest
-            ): Boolean {
+                override fun shouldOverrideUrlLoading(
 
-                val destination = request.url.toString()
+                    view: WebView,
 
-                if (isTrustedUrl(destination)) {
-                    return false
-                }
+                    request: WebResourceRequest
 
-                if (!request.isForMainFrame) {
+                ): Boolean {
+
+                    val destination =
+                        request.url.toString()
+
+                    if (
+                        isTrustedUrl(
+                            destination
+                        )
+                    ) {
+
+                        if (
+                            request.isForMainFrame &&
+                            isAuthenticationPage(
+                                destination
+                            )
+                        ) {
+
+                            clearNativeBridge()
+
+                            resetNativePlayback()
+                        }
+
+                        return false
+                    }
+
+                    if (!request.isForMainFrame) {
+
+                        return true
+                    }
+
+                    if (
+                        request.url.scheme.equals(
+
+                            "https",
+
+                            ignoreCase = true
+
+                        ) &&
+
+                        request.hasGesture()
+                    ) {
+
+                        openExternalLink(
+                            request.url
+                        )
+                    }
+
                     return true
                 }
 
-                if (
-                    request.url.scheme.equals(
-                        "https",
-                        ignoreCase = true
-                    ) &&
-                    request.hasGesture()
+                override fun onPageStarted(
+
+                    view: WebView,
+
+                    url: String?,
+
+                    favicon: Bitmap?
+
                 ) {
-                    openExternalLink(request.url)
+
+                    pageLoading = true
+
+                    cancelFileSelection()
+
+                    clearNativeBridge()
+
+                    if (
+                        url == null ||
+                        !isTrustedUrl(url)
+                    ) {
+
+                        view.stopLoading()
+
+                        showConnectionError(
+                            secureError = true
+                        )
+
+                        return
+                    }
+
+                    currentPageUrl = url
+
+                    lastPageUrl = url
+
+                    pageFailed = false
+
+                    if (
+                        isAuthenticationPage(url)
+                    ) {
+
+                        resetNativePlayback()
+                    }
+
+                    errorScreen.visibility =
+                        View.GONE
+
+                    view.visibility =
+                        View.VISIBLE
+
+                    progressBar.progress = 0
+
+                    progressBar.visibility =
+                        View.VISIBLE
                 }
 
-                return true
-            }
+                override fun onPageFinished(
 
-            override fun onPageStarted(
-                view: WebView,
-                url: String?,
-                favicon: Bitmap?
-            ) {
+                    view: WebView,
 
-                pageLoading = true
+                    url: String?
 
-                cancelFileSelection()
-
-                clearNativeMediaSession()
-
-                if (
-                    url == null ||
-                    !isTrustedUrl(url)
                 ) {
 
-                    view.stopLoading()
+                    if (
+                        pageFailed ||
+                        rendererGone ||
+                        !isTrustedUrl(url) ||
+                        url != currentPageUrl
+                    ) {
 
-                    showConnectionError(
-                        secureError = true
+                        return
+                    }
+
+                    pageLoading = false
+
+                    progressBar.visibility =
+                        View.GONE
+
+                    errorScreen.visibility =
+                        View.GONE
+
+                    view.visibility =
+                        View.VISIBLE
+
+                    SessionManager.synchronizeCookies()
+
+                    if (
+                        isAuthenticationPage(url)
+                    ) {
+
+                        clearNativeBridge()
+
+                        resetNativePlayback()
+
+                    } else if (
+                        nativeBridgeAvailable
+                    ) {
+
+                        playerBridge.refresh()
+                    }
+                }
+
+                override fun onReceivedError(
+
+                    view: WebView,
+
+                    request: WebResourceRequest,
+
+                    error: WebResourceError
+
+                ) {
+
+                    if (
+                        request.isForMainFrame &&
+
+                        request.url.toString() ==
+                            currentPageUrl
+                    ) {
+
+                        showConnectionError()
+                    }
+                }
+
+                override fun onReceivedHttpError(
+
+                    view: WebView,
+
+                    request: WebResourceRequest,
+
+                    errorResponse: WebResourceResponse
+
+                ) {
+
+                    if (
+                        request.isForMainFrame &&
+
+                        request.url.toString() ==
+                            currentPageUrl
+                    ) {
+
+                        when (
+                            errorResponse.statusCode
+                        ) {
+
+                            401, 403 -> {
+
+                                clearNativeBridge()
+
+                                resetNativePlayback()
+
+                                showConnectionError(
+                                    accessError = true
+                                )
+                            }
+
+                            in 500..599 -> {
+
+                                showConnectionError()
+                            }
+                        }
+                    }
+                }
+
+                override fun onReceivedSslError(
+
+                    view: WebView,
+
+                    handler: SslErrorHandler,
+
+                    error: SslError
+
+                ) {
+
+                    handler.cancel()
+
+                    if (
+                        error.url == currentPageUrl ||
+                        error.url == view.url
+                    ) {
+
+                        showConnectionError(
+                            secureError = true
+                        )
+                    }
+                }
+
+                override fun onRenderProcessGone(
+
+                    view: WebView,
+
+                    detail: RenderProcessGoneDetail
+
+                ): Boolean {
+
+                    rendererGone = true
+
+                    pageFailed = true
+
+                    pageLoading = false
+
+                    releaseNativeBridge()
+
+                    cancelFileSelection()
+
+                    rootLayout.removeView(
+                        view
                     )
 
-                    return
-                }
+                    view.destroy()
 
-                currentPageUrl = url
-                lastPageUrl = url
+                    progressBar.visibility =
+                        View.GONE
 
-                pageFailed = false
+                    errorTitle.text =
+                        "CPOTIFY needs to restart"
 
-                errorScreen.visibility = View.GONE
-                view.visibility = View.VISIBLE
+                    errorDescription.text =
+                        "The application could not continue " +
+                        "displaying this page. Your music may " +
+                        "continue playing in the background."
 
-                progressBar.progress = 0
-                progressBar.visibility = View.VISIBLE
-            }
+                    errorScreen.visibility =
+                        View.VISIBLE
 
-            override fun onPageFinished(
-                view: WebView,
-                url: String?
-            ) {
-
-                if (
-                    pageFailed ||
-                    rendererGone ||
-                    !isTrustedUrl(url) ||
-                    url != currentPageUrl
-                ) {
-                    return
-                }
-
-                pageLoading = false
-
-                progressBar.visibility = View.GONE
-                errorScreen.visibility = View.GONE
-                view.visibility = View.VISIBLE
-
-                CookieManager.getInstance().flush()
-            }
-
-            override fun onReceivedError(
-                view: WebView,
-                request: WebResourceRequest,
-                error: WebResourceError
-            ) {
-
-                if (
-                    request.isForMainFrame &&
-                    request.url.toString() == currentPageUrl
-                ) {
-                    showConnectionError()
+                    return true
                 }
             }
-
-            override fun onReceivedHttpError(
-                view: WebView,
-                request: WebResourceRequest,
-                errorResponse: WebResourceResponse
-            ) {
-
-                if (
-                    request.isForMainFrame &&
-                    request.url.toString() == currentPageUrl &&
-                    errorResponse.statusCode >= 500
-                ) {
-                    showConnectionError()
-                }
-            }
-
-            override fun onReceivedSslError(
-                view: WebView,
-                handler: SslErrorHandler,
-                error: SslError
-            ) {
-
-                handler.cancel()
-
-                if (
-                    error.url == currentPageUrl ||
-                    error.url == view.url
-                ) {
-                    showConnectionError(
-                        secureError = true
-                    )
-                }
-            }
-
-            override fun onRenderProcessGone(
-                view: WebView,
-                detail: RenderProcessGoneDetail
-            ): Boolean {
-
-                rendererGone = true
-                pageFailed = true
-                pageLoading = false
-
-                releaseNativeMediaSession()
-
-                cancelFileSelection()
-
-                rootLayout.removeView(view)
-
-                view.destroy()
-
-                progressBar.visibility = View.GONE
-
-                errorTitle.text =
-                    "CPOTIFY needs to restart"
-
-                errorDescription.text =
-                    "The application could not continue " +
-                    "displaying this page."
-
-                errorScreen.visibility = View.VISIBLE
-
-                return true
-            }
-        }
     }
 
     private fun configureChromeClient() {
 
-        webView.webChromeClient = object : WebChromeClient() {
+        webView.webChromeClient =
+            object : WebChromeClient() {
 
-            override fun onProgressChanged(
-                view: WebView,
-                newProgress: Int
-            ) {
+                override fun onProgressChanged(
 
-                if (pageFailed || rendererGone) {
-                    return
-                }
+                    view: WebView,
 
-                progressBar.progress = newProgress
+                    newProgress: Int
 
-                progressBar.visibility = if (
-                    newProgress >= 100
-                ) {
-                    View.GONE
-                } else {
-                    View.VISIBLE
-                }
-            }
-
-            override fun onShowFileChooser(
-                webView: WebView,
-                filePathCallback: ValueCallback<Array<Uri>>,
-                fileChooserParams: FileChooserParams
-            ): Boolean {
-
-                if (
-                    !isTrustedUrl(webView.url) ||
-                    fileChooserActive ||
-                    rendererGone
                 ) {
 
-                    filePathCallback.onReceiveValue(null)
+                    if (
+                        pageFailed ||
+                        rendererGone
+                    ) {
 
-                    return true
-                }
-
-                cancelFileSelection()
-
-                fileCallback = filePathCallback
-
-                val acceptedTypes = fileChooserParams
-                    .acceptTypes
-                    .orEmpty()
-                    .flatMap { type ->
-                        type.split(",")
+                        return
                     }
-                    .map { type ->
-                        type.trim()
-                    }
-                    .filter { type ->
-                        type.isNotEmpty()
-                    }
-                    .mapNotNull { type ->
 
-                        if (type.startsWith(".")) {
+                    progressBar.progress =
+                        newProgress
 
-                            MimeTypeMap
-                                .getSingleton()
-                                .getMimeTypeFromExtension(
-                                    type
-                                        .removePrefix(".")
-                                        .lowercase()
-                                )
+                    progressBar.visibility =
+                        if (
+                            newProgress >= 100
+                        ) {
 
-                        } else if (type.contains("/")) {
-
-                            type
+                            View.GONE
 
                         } else {
 
-                            null
+                            View.VISIBLE
                         }
-                    }
-                    .distinct()
-
-                val pickerIntent = Intent(
-                    Intent.ACTION_OPEN_DOCUMENT
-                ).apply {
-
-                    addCategory(
-                        Intent.CATEGORY_OPENABLE
-                    )
-
-                    type = if (
-                        acceptedTypes.size == 1
-                    ) {
-                        acceptedTypes.first()
-                    } else {
-                        "*/*"
-                    }
-
-                    if (acceptedTypes.size > 1) {
-
-                        putExtra(
-                            Intent.EXTRA_MIME_TYPES,
-                            acceptedTypes.toTypedArray()
-                        )
-                    }
-
-                    putExtra(
-                        Intent.EXTRA_ALLOW_MULTIPLE,
-                        fileChooserParams.mode ==
-                            FileChooserParams.MODE_OPEN_MULTIPLE
-                    )
-
-                    addFlags(
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    )
                 }
 
-                return try {
+                override fun onShowFileChooser(
 
-                    fileChooserActive = true
+                    webView: WebView,
 
-                    filePicker.launch(pickerIntent)
+                    filePathCallback:
+                        ValueCallback<Array<Uri>>,
 
-                    true
+                    fileChooserParams:
+                        FileChooserParams
 
-                } catch (_: Exception) {
+                ): Boolean {
 
-                    fileChooserActive = false
+                    if (
+                        !isTrustedUrl(webView.url) ||
+                        fileChooserActive ||
+                        rendererGone ||
+                        pageFailed
+                    ) {
+
+                        filePathCallback.onReceiveValue(
+                            null
+                        )
+
+                        return true
+                    }
 
                     cancelFileSelection()
 
-                    showToast(
-                        "Unable to open file picker."
-                    )
+                    fileCallback =
+                        filePathCallback
 
-                    true
+                    val acceptedTypes =
+                        fileChooserParams
+
+                            .acceptTypes
+
+                            .orEmpty()
+
+                            .flatMap {
+
+                                it.split(",")
+                            }
+
+                            .map {
+
+                                it.trim()
+                            }
+
+                            .filter {
+
+                                it.isNotEmpty()
+                            }
+
+                            .mapNotNull { type ->
+
+                                when {
+
+                                    type.startsWith(".") -> {
+
+                                        MimeTypeMap
+
+                                            .getSingleton()
+
+                                            .getMimeTypeFromExtension(
+
+                                                type
+
+                                                    .removePrefix(".")
+
+                                                    .lowercase(
+                                                        java.util.Locale.ROOT
+                                                    )
+                                            )
+                                    }
+
+                                    type.contains("/") -> {
+
+                                        type
+                                    }
+
+                                    else -> null
+                                }
+                            }
+
+                            .distinct()
+
+                    val pickerIntent =
+                        Intent(
+
+                            Intent.ACTION_OPEN_DOCUMENT
+
+                        ).apply {
+
+                            addCategory(
+
+                                Intent.CATEGORY_OPENABLE
+                            )
+
+                            type =
+                                if (
+                                    acceptedTypes.size == 1
+                                ) {
+
+                                    acceptedTypes.first()
+
+                                } else {
+
+                                    "*/*"
+                                }
+
+                            if (
+                                acceptedTypes.size > 1
+                            ) {
+
+                                putExtra(
+
+                                    Intent.EXTRA_MIME_TYPES,
+
+                                    acceptedTypes.toTypedArray()
+                                )
+                            }
+
+                            putExtra(
+
+                                Intent.EXTRA_ALLOW_MULTIPLE,
+
+                                fileChooserParams.mode ==
+                                    FileChooserParams.MODE_OPEN_MULTIPLE
+                            )
+
+                            addFlags(
+
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            )
+                        }
+
+                    return try {
+
+                        fileChooserActive = true
+
+                        filePicker.launch(
+                            pickerIntent
+                        )
+
+                        true
+
+                    } catch (_: Exception) {
+
+                        fileChooserActive = false
+
+                        cancelFileSelection()
+
+                        showToast(
+
+                            "Unable to open file picker."
+                        )
+
+                        true
+                    }
                 }
             }
-        }
     }
 
     @Suppress("DEPRECATION")
-    private fun isSafeSelectedFile(uri: Uri): Boolean {
+    private fun isSafeSelectedFile(
+        uri: Uri
+    ): Boolean {
 
         if (uri.scheme != "content") {
+
             return false
         }
 
-        val authority = uri.authority
-            ?: return false
+        val authority =
+            uri.authority ?: return false
 
         return try {
 
-            val provider = packageManager
-                .resolveContentProvider(
+            val provider =
+                packageManager.resolveContentProvider(
+
                     authority,
+
                     0
                 )
 
             if (
                 provider?.applicationInfo?.uid ==
-                applicationInfo.uid
+                    applicationInfo.uid
             ) {
+
                 return false
             }
 
-            val permission = checkUriPermission(
-                uri,
-                Process.myPid(),
-                Process.myUid(),
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
+            val permission =
+                checkUriPermission(
+
+                    uri,
+
+                    Process.myPid(),
+
+                    Process.myUid(),
+
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
 
             permission ==
                 PackageManager.PERMISSION_GRANTED
 
         } catch (_: Exception) {
+
             false
         }
     }
 
     private fun cancelFileSelection() {
 
-        val callback = fileCallback
+        val callback =
+            fileCallback
 
         fileCallback = null
 
-        callback?.onReceiveValue(null)
+        callback?.onReceiveValue(
+            null
+        )
     }
 
     private fun configureBackNavigation() {
 
         onBackPressedDispatcher.addCallback(
+
             this,
+
             object : OnBackPressedCallback(true) {
 
                 override fun handleOnBackPressed() {
+
                     handleNativeBack()
                 }
             }
@@ -944,11 +1599,13 @@ class MainActivity : AppCompatActivity() {
     private fun handleNativeBack() {
 
         if (backHandling) {
+
             return
         }
 
         if (
             rendererGone ||
+            pageLoading ||
             errorScreen.visibility == View.VISIBLE ||
             !isTrustedUrl(webView.url)
         ) {
@@ -1004,7 +1661,10 @@ class MainActivity : AppCompatActivity() {
                             closeButton &&
                             !closeButton.disabled
                         ) {
+
                             closeButton.click();
+
+                            return true;
                         }
 
                         return true;
@@ -1043,7 +1703,11 @@ class MainActivity : AppCompatActivity() {
 
         try {
 
-            webView.evaluateJavascript(script) { result ->
+            webView.evaluateJavascript(
+
+                script
+
+            ) { result ->
 
                 backHandling = false
 
@@ -1052,6 +1716,7 @@ class MainActivity : AppCompatActivity() {
                     !isDestroyed &&
                     result != "true"
                 ) {
+
                     navigateBackOrMinimize()
                 }
             }
@@ -1060,7 +1725,11 @@ class MainActivity : AppCompatActivity() {
 
             backHandling = false
 
-            if (!isFinishing && !isDestroyed) {
+            if (
+                !isFinishing &&
+                !isDestroyed
+            ) {
+
                 navigateBackOrMinimize()
             }
         }
@@ -1082,17 +1751,36 @@ class MainActivity : AppCompatActivity() {
             if (previousIndex >= 0) {
 
                 val previousPage =
-                    history.getItemAtIndex(previousIndex)
+                    history.getItemAtIndex(
+                        previousIndex
+                    )
 
-                if (isTrustedUrl(previousPage?.url)) {
+                if (
+                    isTrustedUrl(
+                        previousPage?.url
+                    )
+                ) {
 
                     pageFailed = false
+
                     pageLoading = true
 
-                    clearNativeMediaSession()
+                    clearNativeBridge()
 
-                    errorScreen.visibility = View.GONE
-                    webView.visibility = View.VISIBLE
+                    if (
+                        isAuthenticationPage(
+                            previousPage?.url
+                        )
+                    ) {
+
+                        resetNativePlayback()
+                    }
+
+                    errorScreen.visibility =
+                        View.GONE
+
+                    webView.visibility =
+                        View.VISIBLE
 
                     webView.goBack()
 
@@ -1104,7 +1792,9 @@ class MainActivity : AppCompatActivity() {
         moveTaskToBack(true)
     }
 
-    private fun loadWebsite(value: String) {
+    private fun loadWebsite(
+        value: String
+    ) {
 
         if (rendererGone) {
 
@@ -1113,20 +1803,34 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val destination = if (
-            isTrustedUrl(value)
-        ) {
-            value
-        } else {
-            WEBSITE_URL
-        }
+        val destination =
+            if (isTrustedUrl(value)) {
 
-        lastPageUrl = destination
-        currentPageUrl = destination
+                value
+
+            } else {
+
+                WEBSITE_URL
+            }
+
+        lastPageUrl =
+            destination
+
+        currentPageUrl =
+            destination
 
         pageLoading = true
 
-        clearNativeMediaSession()
+        clearNativeBridge()
+
+        if (
+            isAuthenticationPage(
+                destination
+            )
+        ) {
+
+            resetNativePlayback()
+        }
 
         if (!hasInternetConnection()) {
 
@@ -1137,48 +1841,70 @@ class MainActivity : AppCompatActivity() {
 
         pageFailed = false
 
-        errorScreen.visibility = View.GONE
-        webView.visibility = View.VISIBLE
+        errorScreen.visibility =
+            View.GONE
+
+        webView.visibility =
+            View.VISIBLE
 
         progressBar.progress = 0
-        progressBar.visibility = View.VISIBLE
 
-        webView.loadUrl(destination)
+        progressBar.visibility =
+            View.VISIBLE
+
+        webView.loadUrl(
+            destination
+        )
     }
 
     private fun hasInternetConnection(): Boolean {
 
-        val manager = getSystemService(
-            CONNECTIVITY_SERVICE
-        ) as ConnectivityManager
+        val manager =
+            getSystemService(
 
-        val network = manager.activeNetwork
-            ?: return false
+                CONNECTIVITY_SERVICE
 
-        val capabilities = manager
-            .getNetworkCapabilities(network)
-            ?: return false
+            ) as ConnectivityManager
+
+        val network =
+            manager.activeNetwork
+                ?: return false
+
+        val capabilities =
+            manager.getNetworkCapabilities(
+                network
+            ) ?: return false
 
         return capabilities.hasCapability(
+
             NetworkCapabilities.NET_CAPABILITY_INTERNET
         )
     }
 
     private fun showConnectionError(
-        secureError: Boolean = false
+
+        secureError: Boolean = false,
+
+        accessError: Boolean = false
+
     ) {
 
         if (rendererGone) {
+
             return
         }
 
         pageFailed = true
+
         pageLoading = false
 
-        clearNativeMediaSession()
+        clearNativeBridge()
 
-        progressBar.visibility = View.GONE
-        webView.visibility = View.INVISIBLE
+        progressBar.visibility =
+            View.GONE
+
+        webView.visibility =
+            View.INVISIBLE
 
         when {
 
@@ -1190,6 +1916,19 @@ class MainActivity : AppCompatActivity() {
                 errorDescription.text =
                     "A secure connection to CPOTIFY " +
                     "could not be established."
+            }
+
+            accessError -> {
+
+                errorTitle.text =
+                    "Account access unavailable"
+
+                errorDescription.text =
+                    "Your session may have expired. " +
+                    "Please reconnect to CPOTIFY."
+
+                lastPageUrl =
+                    WEBSITE_URL
             }
 
             !hasInternetConnection() -> {
@@ -1213,16 +1952,22 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        errorScreen.visibility = View.VISIBLE
+        errorScreen.visibility =
+            View.VISIBLE
     }
 
-    private fun openExternalLink(uri: Uri) {
+    private fun openExternalLink(
+        uri: Uri
+    ) {
 
         try {
 
             startActivity(
+
                 Intent(
+
                     Intent.ACTION_VIEW,
+
                     uri
                 )
             )
@@ -1230,25 +1975,37 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
 
             showToast(
+
                 "Unable to open this link."
             )
         }
     }
 
-    private fun showToast(message: String) {
+    private fun showToast(
+        message: String
+    ) {
 
         Toast.makeText(
+
             this,
+
             message,
+
             Toast.LENGTH_SHORT
+
         ).show()
     }
 
-    private fun dp(value: Int): Int {
+    private fun dp(
+        value: Int
+    ): Int {
 
         return (
-            value * resources.displayMetrics.density +
-            0.5f
+
+            value *
+                resources.displayMetrics.density +
+                0.5f
+
         ).toInt()
     }
 
@@ -1262,12 +2019,36 @@ class MainActivity : AppCompatActivity() {
         ) {
 
             webView.onResume()
+
+            if (
+                isAuthenticationPage(
+                    webView.url
+                )
+            ) {
+
+                resetNativePlayback()
+
+            } else if (
+                ::playbackManager.isInitialized &&
+                playbackManager.isConnected()
+            ) {
+
+                playbackManager.refresh()
+            }
+
+            if (
+                nativeBridgeAvailable &&
+                ::playerBridge.isInitialized
+            ) {
+
+                playerBridge.refresh()
+            }
         }
     }
 
     override fun onPause() {
 
-        CookieManager.getInstance().flush()
+        SessionManager.synchronizeCookies()
 
         super.onPause()
     }
@@ -1277,7 +2058,9 @@ class MainActivity : AppCompatActivity() {
     ) {
 
         outState.putString(
+
             "last_page_url",
+
             lastPageUrl
         )
 
@@ -1286,19 +2069,25 @@ class MainActivity : AppCompatActivity() {
             !rendererGone
         ) {
 
-            webView.saveState(outState)
+            webView.saveState(
+                outState
+            )
         }
 
-        super.onSaveInstanceState(outState)
+        super.onSaveInstanceState(
+            outState
+        )
     }
 
     override fun onDestroy() {
 
-        releaseNativeMediaSession()
+        releaseNativeBridge()
+
+        releasePlaybackController()
 
         cancelFileSelection()
 
-        CookieManager.getInstance().flush()
+        SessionManager.synchronizeCookies()
 
         if (
             ::webView.isInitialized &&
@@ -1308,7 +2097,10 @@ class MainActivity : AppCompatActivity() {
             webView.stopLoading()
 
             (webView.parent as? ViewGroup)
-                ?.removeView(webView)
+
+                ?.removeView(
+                    webView
+                )
 
             webView.destroy()
         }
